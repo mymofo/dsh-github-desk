@@ -1,8 +1,8 @@
 # dsh-github-desk
 
-在 [DeepSeek Harness](https://github.com/deepseek-ai) 的对话输入框上方放一枚 GitHub 胶囊：登录、选仓库、把本地文件夹推到 GitHub，全程只走 `api.github.com`（不依赖被墙的 `github.com`）。
+在 [DeepSeek Harness](https://github.com/deepseek-ai) 输入框的工具栏里放一枚 GitHub 头像按钮（在「识图」左边）：贴一次 Personal Access Token、选仓库、把本地文件夹推上去。推送与仓库列表都走 `api.github.com`，不需要本地 Git。
 
-A GitHub pill for DeepSeek Harness: log in with a token, pick a repo, push a local folder — everything goes through `api.github.com`, so it works where `github.com` is blocked.
+A GitHub avatar button in the DeepSeek Harness composer toolbar (left of the vision toggle): paste a personal access token once, pick a repo, push a local folder. Pushes and repo listing go through `api.github.com`; no local Git and no `github.com` web UI needed.
 
 ## 更新日志
 
