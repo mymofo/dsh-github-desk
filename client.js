@@ -116,15 +116,54 @@ window.__ModuleLoader__.load({
       var note = notePair[0]
       var setNote = notePair[1]
 
+      var AVATAR_CACHE_KEY = 'dsh-github-desk.avatar'
+
+      function readCachedAvatar() {
+        try {
+          var raw = window.localStorage.getItem(AVATAR_CACHE_KEY)
+          if (!raw) return null
+          var cached = JSON.parse(raw)
+          if (cached && cached.avatar) return cached
+        } catch (e) {}
+        return null
+      }
+
+      function writeCachedAvatar(data) {
+        try {
+          if (data && data.avatar) {
+            window.localStorage.setItem(
+              AVATAR_CACHE_KEY,
+              JSON.stringify({ login: data.login || '', avatar: data.avatar, avatarData: data.avatarData || '' }),
+            )
+          }
+        } catch (e) {}
+      }
+
       function refreshStatus() {
         return api('/github-desk/status')
           .then(function (data) {
-            setStatus({ loading: false, hasToken: data.hasToken, login: data.login || '', avatar: data.avatar || '', error: null })
+            setStatus({
+              loading: false,
+              hasToken: data.hasToken,
+              login: data.login || '',
+              avatar: data.avatar || '',
+              avatarData: data.avatarData || '',
+              error: null,
+            })
             setAvatarBroken(false)
+            writeCachedAvatar(data)
             return data
           })
           .catch(function (error) {
-            setStatus({ loading: false, hasToken: false, login: '', avatar: '', error: String(error.message || error) })
+            var cached = readCachedAvatar()
+            setStatus({
+              loading: false,
+              hasToken: Boolean(cached),
+              login: cached ? cached.login : '',
+              avatar: cached ? cached.avatar : '',
+              avatarData: cached ? cached.avatarData || '' : '',
+              error: String(error.message || error),
+            })
           })
       }
 
@@ -221,9 +260,10 @@ window.__ModuleLoader__.load({
 
       var headLabel = status.loading ? 'GitHub · 检查中' : (status.hasToken ? 'GitHub · @' + status.login : 'GitHub · 未登录')
 
-      var headIcon = status.avatar !== '' && !avatarBroken
+      var avatarSrc = status.avatarData || status.avatar
+      var headIcon = avatarSrc !== '' && !avatarBroken
         ? h('img', {
-            src: status.avatar,
+            src: avatarSrc,
             alt: '',
             width: 16,
             height: 16,
@@ -281,9 +321,9 @@ window.__ModuleLoader__.load({
           ))
         } else {
           rows.push(h('div', { key: 'who', style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 } },
-            status.avatar !== '' && !avatarBroken
+            avatarSrc !== '' && !avatarBroken
               ? h('img', {
-                  src: status.avatar,
+                  src: avatarSrc,
                   alt: '',
                   width: 20,
                   height: 20,
