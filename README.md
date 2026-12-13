@@ -21,7 +21,7 @@ A GitHub avatar button in the DSH composer toolbar (left of the vision toggle): 
 
 ## 功能
 
-- **Token 登录**：面板里粘贴 GitHub Personal Access Token，`保存并验证` 后显示 `@用户名`；token 只存本机 `~/.dsh/github-desk.json`，可随时 `清除 token`。
+- **Token 认证**：面板里粘贴 GitHub Personal Access Token，`保存并验证` 后显示 `@用户名`；token 只存本机 `~/.dsh/github-desk.json`，可随时 `清除 token`。
 - **仓库选择**：`刷新仓库` 拉取最近更新的 100 个仓库（按更新时间倒序），选中后自动带出默认分支。
 - **推送本地目录**：填绝对路径 + 分支 + 提交说明，一键推送。走 Git Data API：每 8 个文件一批 blob → 建 tree → 建 commit → 移动 ref。
 - **不需要本地 Git**：不装 git、不配凭据、不弹认证窗口。
@@ -39,7 +39,7 @@ A GitHub avatar button in the DSH composer toolbar (left of the vision toggle): 
    - 只推公开仓库：`public_repo` 即可。
    - 需要推私有仓库：勾 `repo`。
 2. 回到 DSH，点输入框工具栏里的 GitHub 头像按钮，粘贴 token，`保存并验证`。
-3. 验证通过后胶囊显示 `GitHub · @用户名`。
+3. 验证通过后按钮旁显示 `GitHub · @用户名`。
 
 ## 限制
 
