@@ -68,4 +68,8 @@ MIT
 
 ## 截图 / Screenshots
 
+输入框工具栏的头像按钮；点开是仓库下拉、本地目录、分支与提交说明。
+
 ![screenshot](assets/screenshot-1.png)
+![screenshot](assets/screenshot-2.png)
+![screenshot](assets/screenshot-3.png)
