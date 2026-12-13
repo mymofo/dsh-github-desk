@@ -4,6 +4,16 @@
 
 A GitHub pill for DeepSeek Harness: log in with a token, pick a repo, push a local folder — everything goes through `api.github.com`, so it works where `github.com` is blocked.
 
+## 更新日志
+
+### 最新变更
+
+- **0.1.8**（2026-12-14）深色模式修复：面板、输入框、下拉不再白底，改用 `light-dark()`。
+- **0.1.7**（2026-12-13）上架插件市场：`dsh.bundle`、图标、4 张截图（含深色）。
+- **0.1.6**（2026-12-13）推送后等待仓库公开权限，避免刚建的空仓库 404。
+
+完整历史见 [CHANGELOG.md](CHANGELOG.md) 与 [Releases](https://github.com/mymofo/dsh-github-desk/releases)。
+
 ## 截图
 
 未登录时点开即可贴 token：
@@ -13,6 +23,12 @@ A GitHub pill for DeepSeek Harness: log in with a token, pick a repo, push a loc
 登录后选仓库、填目录、写提交说明：
 
 ![已登录](docs/images/panel-push.png)
+
+
+![screenshot](assets/screenshot-1.png)
+![screenshot](assets/screenshot-2.png)
+![screenshot](assets/screenshot-3.png)
+![screenshot](assets/screenshot-4.png)
 
 ## 功能
 
@@ -61,26 +77,6 @@ node --version   # >= 20
 # 客户端半 client.js：胶囊 UI（conversation.input.dock 槽位，order 60）
 ```
 
-## 更新日志
-
-### 最新变更
-
-- **0.1.8**（2026-12-14）深色模式修复：面板、输入框、下拉不再白底，改用 `light-dark()`。
-- **0.1.7**（2026-12-13）上架插件市场：`dsh.bundle`、图标、4 张截图（含深色）。
-- **0.1.6**（2026-12-13）推送后等待仓库公开权限，避免刚建的空仓库 404。
-
-完整历史见 [CHANGELOG.md](CHANGELOG.md) 与 [Releases](https://github.com/mymofo/dsh-github-desk/releases)。
-
 ## License
 
 MIT
-
-
-## 截图 / Screenshots
-
-输入框工具栏的头像按钮；点开是仓库下拉、本地目录、分支与提交说明。
-
-![screenshot](assets/screenshot-1.png)
-![screenshot](assets/screenshot-2.png)
-![screenshot](assets/screenshot-3.png)
-![screenshot](assets/screenshot-4.png)
