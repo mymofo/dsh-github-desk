@@ -16,15 +16,6 @@ A GitHub avatar button in the DeepSeek Harness composer toolbar (left of the vis
 
 ## 截图
 
-未登录时点开即可贴 token：
-
-![未登录](docs/images/pill-anon.png)
-
-登录后选仓库、填目录、写提交说明：
-
-![已登录](docs/images/panel-push.png)
-
-
 ![screenshot](assets/screenshot-1.png)
 ![screenshot](assets/screenshot-2.png)
 ![screenshot](assets/screenshot-3.png)
