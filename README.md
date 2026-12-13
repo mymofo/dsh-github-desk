@@ -1,0 +1,66 @@
+# dsh-github-desk
+
+在 [DeepSeek Harness](https://github.com/deepseek-ai) 的对话输入框上方放一枚 GitHub 胶囊：登录、选仓库、把本地文件夹推到 GitHub，全程只走 `api.github.com`（不依赖被墙的 `github.com`）。
+
+A GitHub pill for DeepSeek Harness: log in with a token, pick a repo, push a local folder — everything goes through `api.github.com`, so it works where `github.com` is blocked.
+
+## 截图
+
+未登录时点开即可贴 token：
+
+![未登录](docs/images/pill-anon.png)
+
+登录后选仓库、填目录、写提交说明：
+
+![已登录](docs/images/panel-push.png)
+
+## 功能
+
+- **Token 登录**：胶囊里直接粘贴 GitHub Personal Access Token，`保存并验证` 后显示 `@用户名`，可随时 `清除 token`。
+- **仓库选择**：`刷新仓库` 拉取最近更新的 100 个仓库（按更新时间倒序），选中后自动带出默认分支。
+- **推送本地目录**：填绝对路径 + 分支 + 提交说明，一键推到 GitHub。走 Git Data API：每 8 个文件一批 blob → 建 tree（`base_tree` 保留远端已有文件）→ 建 commit → 更新 ref。
+- **提交历史**：选仓库后可看最近提交。
+- **不碰 github.com**：所有请求都打 `api.github.com`，只在能访问 API 的网络下也能用。
+
+## 安装
+
+```
+plugin_manager install_bundle dsh-github-desk
+```
+
+或者手动：`npm i dsh-github-desk`，然后在 `~/.dsh/profiles/<profile>/cordis.patch.yml` 里加
+
+```yaml
+- insert:
+    - id: github-desk
+      name: dsh-github-desk
+      config: {}
+```
+
+## 配置 Token
+
+1. 打开 <https://github.com/settings/tokens>（或 `github.com/settings/tokens/new`）。
+2. 生成 **classic** token，勾选 `repo`（只推公开仓库可只勾 `public_repo`）。
+3. 回到 DSH，点输入框上方的 `GitHub · 未登录`，粘贴 token，`保存并验证`。
+
+Token 明文保存在 `~/.dsh/github-desk.json`（权限由 DSH 进程控制），不会上传到任何第三方。
+
+## 限制
+
+- 单文件 > 5 MB 跳过；单次最多 300 个文件。
+- 自动跳过 `.git`、`node_modules`、`.next`、`dist`、`build`、`.cache`。
+- 不读 `.gitignore`，不做增量 diff：只新增/覆盖文件，**不会删除远端已有文件**。
+- 每次推送一个 commit；不支持 force push、不支持多分支合并。
+
+## 开发
+
+```bash
+# 真源（本机）
+node --version   # >= 20
+# 宿主半 index.js：注册 /github-desk/* 路由
+# 客户端半 client.js：胶囊 UI（conversation.input.dock 槽位，order 60）
+```
+
+## License
+
+MIT
