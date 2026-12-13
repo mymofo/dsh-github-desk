@@ -29,7 +29,9 @@ window.__ModuleLoader__.load({
     }
 
     var panelStyle = {
-      background: 'Canvas',
+      background: 'light-dark(#ffffff, #1f2023)',
+    colorScheme: 'light dark',
+    color: 'light-dark(#1b1b1b, #ececec)',
       border: '1px solid rgba(128,128,128,0.28)',
       borderRadius: 12,
       boxShadow: '0 10px 30px rgba(0,0,0,0.28)',
@@ -304,7 +306,7 @@ function readCachedAvatar() {
             padding: '4px 12px',
             borderRadius: expanded ? 12 : 999,
             border: '1px solid rgba(128,128,128,0.28)',
-            background: 'Canvas',
+            background: 'light-dark(#ffffff, #1f2023)',
             cursor: 'pointer',
             fontSize: 12,
             height: 26,
@@ -466,10 +468,12 @@ function readCachedAvatar() {
           style: {
             position: 'fixed', right: 24, bottom: 104, zIndex: 71,
             width: 420, maxHeight: '72vh', overflowY: 'auto',
-            background: 'var(--dsh-surface, #fff)',
-            border: '1px solid var(--dsh-border, rgba(0,0,0,0.12))',
+            background: 'var(--dsh-surface, light-dark(#ffffff, #1f2023))',
+    colorScheme: 'light dark',
+    color: 'light-dark(#1b1b1b, #ececec)',
+            border: '1px solid var(--dsh-border, light-dark(rgba(0,0,0,0.12), rgba(255,255,255,0.16)))',
             borderRadius: 14,
-            boxShadow: '0 18px 50px rgba(0,0,0,0.22)',
+            boxShadow: '0 18px 50px light-dark(rgba(0,0,0,0.22), rgba(0,0,0,0.55))',
             padding: '10px 12px',
           },
         }, h(GitHubDesk, { startExpanded: true })))
