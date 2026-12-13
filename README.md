@@ -2,7 +2,6 @@
 
 在 DSH 会话标题栏放一枚 GitHub 头像（识图左边）：贴一次 token、选仓库、把本地文件夹推上去。推送走 `api.github.com`，不需要本地 Git。
 
-
 ![工具栏入口](assets/screenshot-1.png)
 ![展开后的面板](assets/screenshot-2.png)
 
