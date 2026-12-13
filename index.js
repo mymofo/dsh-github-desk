@@ -113,6 +113,7 @@ async function gh(path, options) {
         ...(opts.body === undefined ? {} : { 'content-type': 'application/json' }),
       },
       body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+      signal: AbortSignal.timeout(opts.timeoutMs || 8000),
     })
   } catch (error) {
     return { ok: false, code: 0, error: '连不上 api.github.com：' + String((error && error.message) || error) }
@@ -171,10 +172,37 @@ async function collectFiles(root, maxFiles) {
   return { root: rootAbs, files, skipped }
 }
 
+async function fetchAvatarData(url) {
+  if (typeof url !== 'string' || url === '') return ''
+  try {
+    const res = await fetch(url, { headers: { 'User-Agent': 'dsh-github-desk' } })
+    if (!res.ok) return ''
+    const type = res.headers.get('content-type') || 'image/png'
+    const buf = Buffer.from(await res.arrayBuffer())
+    if (buf.length === 0 || buf.length > 512 * 1024) return ''
+    return 'data:' + type + ';base64,' + buf.toString('base64')
+  } catch (error) {
+    return ''
+  }
+}
+
 async function handleStatus(res) {
   const config = await readConfig()
   if (config.token === '') {
     sendJson(res, 200, { ok: true, hasToken: false, login: '', avatar: '', configPath: CONFIG_PATH })
+    return
+  }
+  if (config.avatarData !== '' && config.login !== '') {
+    sendJson(res, 200, {
+      ok: true,
+      hasToken: true,
+      login: config.login,
+      avatar: config.avatar,
+      avatarData: config.avatarData,
+      tokenValid: true,
+      tokenError: null,
+      configPath: CONFIG_PATH,
+    })
     return
   }
   const me = await gh('/user')
@@ -183,6 +211,7 @@ async function handleStatus(res) {
     hasToken: true,
     login: me.ok === true ? me.data.login : config.login,
     avatar: me.ok === true ? me.data.avatar_url : config.avatar,
+    avatarData: config.avatarData || '',
     tokenValid: me.ok === true,
     tokenError: me.ok === true ? null : me.error,
     configPath: CONFIG_PATH,
@@ -202,8 +231,10 @@ async function handleToken(req, res) {
     return
   }
   const config = { token, login: me.data.login, avatar: me.data.avatar_url }
+  const cachedAvatar = await fetchAvatarData(me.data.avatar_url)
+  if (cachedAvatar !== '') config.avatarData = cachedAvatar
   await saveConfig(config)
-  sendJson(res, 200, { ok: true, login: config.login, avatar: config.avatar })
+  sendJson(res, 200, { ok: true, login: config.login, avatar: config.avatar, avatarData: config.avatarData || '' })
 }
 
 async function handleRepos(res) {
