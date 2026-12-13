@@ -64,3 +64,8 @@ node --version   # >= 20
 ## License
 
 MIT
+
+
+## 截图 / Screenshots
+
+![screenshot](assets/screenshot-1.png)
