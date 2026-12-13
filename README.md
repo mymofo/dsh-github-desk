@@ -2,7 +2,6 @@
 
 在 DSH 会话标题栏放一枚 GitHub 头像（识图左边）：贴一次 token、选仓库、把本地文件夹推上去。推送走 `api.github.com`，不需要本地 Git。
 
-A small GitHub panel tucked into the DSH composer toolbar — paste a token once, pick a repo, push a local folder. No Git, no credential dialogs.
 
 ![工具栏入口](assets/screenshot-1.png)
 ![展开后的面板](assets/screenshot-2.png)
@@ -45,10 +44,8 @@ A small GitHub panel tucked into the DSH composer toolbar — paste a token once
 ## 开发
 
 ```bash
-git clone https://github.com/mymofo/dsh-github-desk
 # index.js 是宿主半，client.js 是界面半；改 client.js 刷页面，改 index.js 重启 DSH
 ```
 
 ## License
 
-MIT · [@mymofo](https://github.com/mymofo)
