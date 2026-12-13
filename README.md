@@ -48,7 +48,7 @@ plugin_manager install_bundle dsh-github-desk
 
 1. 打开 <https://github.com/settings/tokens>（或 `github.com/settings/tokens/new`）。
 2. 生成 **classic** token，勾选 `repo`（只推公开仓库可只勾 `public_repo`）。
-3. 回到 DSH，点输入框上方的 `GitHub · 未登录`，粘贴 token，`保存并验证`。
+3. 回到 DSH，点输入框工具栏里的 GitHub 头像按钮（识图左边），粘贴 token，`保存并验证`。
 
 Token 明文保存在 `~/.dsh/github-desk.json`（权限由 DSH 进程控制），不会上传到任何第三方。
 
