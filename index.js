@@ -276,13 +276,45 @@ async function handlePush(req, res) {
   const head = await gh('/repos/' + owner + '/' + repo + '/git/ref/heads/' + encodeURIComponent(branch))
   let parentSha = null
   let baseTree = null
-  if (head.ok === true) {
+  let headOk = head.ok === true
+  if (headOk === true) {
     parentSha = head.data.object.sha
     const commit = await gh('/repos/' + owner + '/' + repo + '/git/commits/' + parentSha)
     if (commit.ok === true) baseTree = commit.data.tree.sha
   } else if (head.code !== 409 && head.code !== 404) {
     sendJson(res, 500, { ok: false, error: '读取分支失败：' + head.error })
     return
+  }
+
+  // 空仓库（还没有任何 commit）时 GitHub 的 Git Data API 一律回 409「Git Repository is empty」，
+  // blob / tree / commit 都做不了。先用 Contents API 放第一个文件把分支建出来，再走正常的 tree 流程。
+  if (headOk !== true) {
+    const first = collected.files[0]
+    let bytes = null
+    try { bytes = await readFile(first.abs) } catch (error) { bytes = null }
+    if (bytes === null) {
+      sendJson(res, 500, { ok: false, error: '仓库是空的，且第一个文件读不到：' + first.path })
+      return
+    }
+    const putPath = '/repos/' + owner + '/' + repo + '/contents/' + first.path.split('/').map(encodeURIComponent).join('/')
+    const encoded = bytes.toString('base64')
+    let put = await gh(putPath, { method: 'PUT', body: { message, content: encoded, branch } })
+    if (put.ok !== true && put.code === 422) {
+      put = await gh(putPath, { method: 'PUT', body: { message, content: encoded } })
+    }
+    if (put.ok !== true) {
+      sendJson(res, 500, { ok: false, error: '仓库是空的，先建初始提交也失败了：' + put.error })
+      return
+    }
+    const again = await gh('/repos/' + owner + '/' + repo + '/git/ref/heads/' + encodeURIComponent(branch))
+    if (again.ok !== true) {
+      sendJson(res, 500, { ok: false, error: '初始提交建好了但读不到分支：' + again.error })
+      return
+    }
+    parentSha = again.data.object.sha
+    const boot = await gh('/repos/' + owner + '/' + repo + '/git/commits/' + parentSha)
+    if (boot.ok === true) baseTree = boot.data.tree.sha
+    headOk = true
   }
 
   const entries = []
@@ -305,7 +337,11 @@ async function handlePush(req, res) {
     }
   }
   if (entries.length === 0) {
-    sendJson(res, 500, { ok: false, error: '所有文件都上传失败了', failed })
+    sendJson(res, 500, {
+      ok: false,
+      error: '所有文件都上传失败了' + (failed.length > 0 ? '：' + failed[0].path + ' → ' + failed[0].reason : ''),
+      failed,
+    })
     return
   }
 
