@@ -72,9 +72,13 @@ window.__ModuleLoader__.load({
     }
 
     function GitHubDesk() {
-      var statusPair = React.useState({ loading: true, hasToken: false, login: '', error: null })
+      var statusPair = React.useState({ loading: true, hasToken: false, login: '', avatar: '', error: null })
       var status = statusPair[0]
       var setStatus = statusPair[1]
+
+      var avatarBrokenPair = React.useState(false)
+      var avatarBroken = avatarBrokenPair[0]
+      var setAvatarBroken = avatarBrokenPair[1]
 
       var expandPair = React.useState(false)
       var expanded = expandPair[0]
@@ -115,11 +119,12 @@ window.__ModuleLoader__.load({
       function refreshStatus() {
         return api('/github-desk/status')
           .then(function (data) {
-            setStatus({ loading: false, hasToken: data.hasToken, login: data.login || '', error: null })
+            setStatus({ loading: false, hasToken: data.hasToken, login: data.login || '', avatar: data.avatar || '', error: null })
+            setAvatarBroken(false)
             return data
           })
           .catch(function (error) {
-            setStatus({ loading: false, hasToken: false, login: '', error: String(error.message || error) })
+            setStatus({ loading: false, hasToken: false, login: '', avatar: '', error: String(error.message || error) })
           })
       }
 
@@ -216,6 +221,17 @@ window.__ModuleLoader__.load({
 
       var headLabel = status.loading ? 'GitHub · 检查中' : (status.hasToken ? 'GitHub · @' + status.login : 'GitHub · 未登录')
 
+      var headIcon = status.avatar !== '' && !avatarBroken
+        ? h('img', {
+            src: status.avatar,
+            alt: '',
+            width: 16,
+            height: 16,
+            onError: function () { setAvatarBroken(true) },
+            style: { width: 16, height: 16, borderRadius: '50%', display: 'block', objectFit: 'cover' },
+          })
+        : h('span', { style: { fontSize: 13 } }, '\uD83D\uDC19')
+
       var head = h(
         'div',
         {
@@ -236,7 +252,7 @@ window.__ModuleLoader__.load({
           },
           title: '点开 GitHub 工作台',
         },
-        h('span', { style: { fontSize: 13 } }, '\uD83D\uDC19'),
+        headIcon,
         h('span', { style: { whiteSpace: 'nowrap' } }, headLabel),
         h('span', { style: { opacity: 0.6, marginLeft: 2 } }, expanded ? '\u25B4' : '\u25BE'),
       )
@@ -265,6 +281,16 @@ window.__ModuleLoader__.load({
           ))
         } else {
           rows.push(h('div', { key: 'who', style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 } },
+            status.avatar !== '' && !avatarBroken
+              ? h('img', {
+                  src: status.avatar,
+                  alt: '',
+                  width: 20,
+                  height: 20,
+                  onError: function () { setAvatarBroken(true) },
+                  style: { width: 20, height: 20, borderRadius: '50%', display: 'block', objectFit: 'cover' },
+                })
+              : null,
             h('span', { style: { fontWeight: 600 } }, '@' + status.login),
             h('button', { onClick: clearToken, style: btnStyle(false) }, '清除 token'),
             h('button', { onClick: loadRepos, style: btnStyle(false) }, busy === 'repos' ? '读取中…' : '刷新仓库'),
