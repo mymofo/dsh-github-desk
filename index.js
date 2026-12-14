@@ -15,15 +15,66 @@ import { existsSync } from 'node:fs'
 import { readdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, sep } from 'node:path'
+import { request as httpsRequest } from 'node:https'
+import tls from 'node:tls'
 
 export const name = 'github-desk'
 export const inject = ['webServer']
 
 const API = 'https://api.github.com'
 const CONFIG_PATH = join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'github-desk.json')
-const MAX_FILE_BYTES = 5 * 1024 * 1024
+const MAX_FILE_BYTES = 100 * 1024 * 1024
 const MAX_FILES = 300
 const SKIP_DIRS = { '.git': true, 'node_modules': true, '.next': true, 'dist': true, 'build': true, '.cache': true }
+
+
+// Node 自带的 fetch 只认内置根证书；走系统代理/杀软 MITM 时证书链在系统证书库里，会报 UNABLE_TO_VERIFY_LEAF_SIGNATURE。
+// 这里并入系统证书库，和浏览器、curl 的信任范围一致。
+const TRUSTED_CAS = (() => {
+  try {
+    const extra = typeof tls.getCACertificates === 'function' ? tls.getCACertificates('system') : []
+    return Array.from(new Set([...(tls.rootCertificates || []), ...extra]))
+  } catch (error) {
+    return undefined
+  }
+})()
+
+/** 最小 https 客户端：返回和 fetch 一样的 ok / status / text() / json()。 */
+function httpsFetch(url, init) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url)
+    const headers = Object.assign({}, (init && init.headers) || {})
+    const body = init && init.body !== undefined && init.body !== null ? String(init.body) : null
+    if (body !== null) headers['content-length'] = Buffer.byteLength(body)
+    const req = httpsRequest({
+      protocol: u.protocol,
+      hostname: u.hostname,
+      port: u.port || 443,
+      path: u.pathname + u.search,
+      method: (init && init.method) || 'GET',
+      headers,
+      ca: TRUSTED_CAS,
+    }, (res) => {
+      const chunks = []
+      res.on('data', (c) => chunks.push(c))
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8')
+        const status = res.statusCode || 0
+        resolve({
+          ok: status >= 200 && status < 300,
+          status,
+          text: () => Promise.resolve(text),
+          json: () => Promise.resolve(JSON.parse(text)),
+        })
+      })
+    })
+    req.on('error', reject)
+    const timeout = init && init.timeoutMs ? init.timeoutMs : 15000
+    req.setTimeout(timeout, () => req.destroy(new Error('timeout')))
+    if (body !== null) req.write(body)
+    req.end()
+  })
+}
 
 function sendJson(res, status, payload) {
   if (res.writableEnded || res.destroyed) return
@@ -103,7 +154,7 @@ async function gh(path, options) {
   const opts = options || {}
   let res
   try {
-    res = await fetch(API + path, {
+    res = await httpsFetch(API + path, {
       method: opts.method || 'GET',
       headers: {
         accept: 'application/vnd.github+json',
@@ -113,7 +164,7 @@ async function gh(path, options) {
         ...(opts.body === undefined ? {} : { 'content-type': 'application/json' }),
       },
       body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
-      signal: AbortSignal.timeout(opts.timeoutMs || 8000),
+      timeoutMs: opts.timeoutMs || 15000,
     })
   } catch (error) {
     return { ok: false, code: 0, error: '连不上 api.github.com：' + String((error && error.message) || error) }
@@ -135,7 +186,7 @@ async function gh(path, options) {
   return { ok: false, code: res.status, error: (hint ? hint + ' — ' : '') + message }
 }
 
-/** 递归收集目录里的文件（跳过 .git/node_modules 等，超过 5MB 的跳过并记下）。 */
+/** 递归收集目录里的文件（跳过 .git/node_modules 等，超过 100MB 的跳过并记下）。 */
 async function collectFiles(root, maxFiles) {
   const files = []
   const skipped = []
@@ -162,7 +213,7 @@ async function collectFiles(root, maxFiles) {
       try { info = await stat(full) } catch (error) { continue }
       const rel = full.slice(rootAbs.length).split(sep).join('/').replace(/^\/+/, '')
       if (info.size > MAX_FILE_BYTES) {
-        skipped.push({ path: rel, reason: '超过 5MB，Git Data API 单文件有上限' })
+        skipped.push({ path: rel, reason: '超过 100MB，GitHub 单文件硬上限（更大的文件要 Git LFS）' })
         continue
       }
       files.push({ path: rel, abs: full, size: info.size })
@@ -175,7 +226,7 @@ async function collectFiles(root, maxFiles) {
 async function fetchAvatarData(url) {
   if (typeof url !== 'string' || url === '') return ''
   try {
-    const res = await fetch(url, { headers: { 'User-Agent': 'dsh-github-desk' } })
+    const res = await httpsFetch(url, { headers: { 'User-Agent': 'dsh-github-desk' }, timeoutMs: 8000 })
     if (!res.ok) return ''
     const type = res.headers.get('content-type') || 'image/png'
     const buf = Buffer.from(await res.arrayBuffer())
