@@ -2,6 +2,11 @@
 
 > 约定：每个版本都必须列出全部改动；发版时把改动并入新版本号，文档 / 图标 / 截图这类修复也照记。
 
+## 0.1.11 — 2026-12-14
+- 修复「刷新仓库 / 推送」报 `连不上 api.github.com: fetch failed`：宿主自带 fetch 只用内置根证书，现改走 `https` 并合并系统证书库（`tls.getCACertificates('system')`），系统代理或安全软件的证书也能通过。
+- 单文件上限从 5 MB 提高到 100 MB（GitHub 单文件硬上限，走 Git Data API blob）；超过 100 MB 的文件会被跳过并提示改用 Git LFS。
+- 面板文案同步：本地目录提示改为「文件 ≤100MB」。
+
 ## 0.1.10 — 2026-12-14
 - 文档：README 的「更新日志 / Changelog」补齐 0.1.9，npm 包同步最新 README 与 CHANGELOG。
 
