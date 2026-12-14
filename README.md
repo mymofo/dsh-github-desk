@@ -9,11 +9,13 @@ A GitHub panel in the DSH composer toolbar: paste a token once, pick a repo, pus
 
 ## 更新日志 / Changelog
 
+- **0.1.10**（12-14）README 更新日志补齐到 0.1.9
+- **0.1.9**（12-14）npm 包补齐 `screenshots.json`、`assets/` 与 `CHANGELOG.md`
 - **0.1.8**（12-14）深色模式修复：面板、输入框、下拉不再白底
 - **0.1.7**（12-13）上架插件市场：`dsh.bundle`、图标、4 张截图
 - **0.1.6**（12-13）空仓库首次推送后等待公开权限，避免 404
 
-*0.1.8 — dark mode fix: panel, inputs and selects no longer render on white. 0.1.7 — marketplace listing: bundle, icon, four screenshots. 0.1.6 — wait for visibility after the first push to an empty repo.*
+*0.1.10 — README changelog synced through 0.1.9. 0.1.9 — npm package now includes screenshots.json, assets/ and CHANGELOG.md. 0.1.8 — dark mode fix: panel, inputs and selects no longer render on white. 0.1.7 — marketplace listing: bundle, icon, four screenshots. 0.1.6 — wait for visibility after the first push to an empty repo.*
 
 [完整日志 / Full changelog →](CHANGELOG.md)
 
