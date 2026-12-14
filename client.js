@@ -44,6 +44,11 @@ window.__ModuleLoader__.load({
       color: 'inherit',
     }
 
+    var optionStyle = {
+      background: 'light-dark(#ffffff, #1f2023)',
+      color: 'light-dark(#1b1b1b, #ececec)',
+    }
+
     var inputStyle = {
       width: '100%',
       boxSizing: 'border-box',
@@ -365,9 +370,9 @@ function readCachedAvatar() {
               key: 's1',
               value: repo,
               onChange: function (event) { pickRepo(event.target.value) },
-              style: inputStyle,
-            }, [h('option', { key: 'none', value: '' }, '— 选择仓库 —')].concat(repos.map(function (row) {
-              return h('option', { key: row.fullName, value: row.fullName }, row.fullName + (row.private ? '（私有）' : ''))
+              style: Object.assign({}, inputStyle, { colorScheme: 'light dark', background: 'light-dark(#ffffff, #1f2023)', color: 'light-dark(#1b1b1b, #ececec)' }),
+            }, [h('option', { key: 'none', value: '', style: optionStyle }, '— 选择仓库 —')].concat(repos.map(function (row) {
+              return h('option', { key: row.fullName, value: row.fullName, style: optionStyle }, row.fullName + (row.private ? '（私有）' : ''))
             }))))
           } else if (busy !== 'repos') {
             rows.push(h('div', { key: 'norepo', style: { fontSize: 11, opacity: 0.7, marginTop: 6 } }, '还没有仓库列表，点「刷新仓库」拉一次。'))
