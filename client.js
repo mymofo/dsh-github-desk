@@ -373,7 +373,7 @@ function readCachedAvatar() {
             rows.push(h('div', { key: 'norepo', style: { fontSize: 11, opacity: 0.7, marginTop: 6 } }, '还没有仓库列表，点「刷新仓库」拉一次。'))
           }
 
-          rows.push(h(Label, { key: 'l3', text: '本地目录（绝对路径，文件 ≤5MB，自动跳过 .git / node_modules）' }))
+          rows.push(h(Label, { key: 'l3', text: '本地目录（绝对路径，文件 ≤100MB，自动跳过 .git / node_modules）' }))
           rows.push(h('input', {
             key: 'i2',
             value: dir,
