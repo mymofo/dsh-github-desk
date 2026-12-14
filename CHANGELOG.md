@@ -2,6 +2,9 @@
 
 > 约定：每个版本都必须列出全部改动；发版时把改动并入新版本号，文档 / 图标 / 截图这类修复也照记。
 
+## 0.1.10 — 2026-12-14
+- 文档：README 的「更新日志 / Changelog」补齐 0.1.9，npm 包同步最新 README 与 CHANGELOG。
+
 ## 0.1.9 — 2026-12-14
 - 补齐 npm 包内容：`files` 增加 `screenshots.json`、`assets/`（README 截图）与 `CHANGELOG.md`（README 链接目标）。
 
