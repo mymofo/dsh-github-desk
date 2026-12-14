@@ -9,6 +9,7 @@ A GitHub panel in the DSH composer toolbar: paste a token once, pick a repo, pus
 
 ## 更新日志 / Changelog
 
+- **0.1.12**（12-14）深色模式仓库下拉文字看不清的问题修复
 - **0.1.11**（12-14）修复 GitHub 连不上（宿主改用系统证书库校验证书）；单文件上限 5 MB → 100 MB
 - **0.1.10**（12-14）README 更新日志补齐到 0.1.9
 - **0.1.9**（12-14）npm 包补齐 `screenshots.json`、`assets/` 与 `CHANGELOG.md`
@@ -16,7 +17,7 @@ A GitHub panel in the DSH composer toolbar: paste a token once, pick a repo, pus
 - **0.1.7**（12-13）上架插件市场：`dsh.bundle`、图标、4 张截图
 - **0.1.6**（12-13）空仓库首次推送后等待公开权限，避免 404
 
-*0.1.11 — fixes GitHub connectivity (host now trusts the system CA store); per-file limit 5 MB → 100 MB. 0.1.10 — README changelog synced through 0.1.9. 0.1.9 — npm package now includes screenshots.json, assets/ and CHANGELOG.md. 0.1.8 — dark mode fix: panel, inputs and selects no longer render on white. 0.1.7 — marketplace listing: bundle, icon, four screenshots. 0.1.6 — wait for visibility after the first push to an empty repo.*
+*0.1.12 — dark mode dropdown legibility fix. 0.1.11 — fixes GitHub connectivity (host now trusts the system CA store); per-file limit 5 MB → 100 MB. 0.1.10 — README changelog synced through 0.1.9. 0.1.9 — npm package now includes screenshots.json, assets/ and CHANGELOG.md. 0.1.8 — dark mode fix: panel, inputs and selects no longer render on white. 0.1.7 — marketplace listing: bundle, icon, four screenshots. 0.1.6 — wait for visibility after the first push to an empty repo.*
 
 [完整日志 / Full changelog →](CHANGELOG.md)
 
