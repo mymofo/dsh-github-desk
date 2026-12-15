@@ -9,6 +9,7 @@ A GitHub panel in the DSH composer toolbar: paste a token once, pick a repo, pus
 
 ## 更新日志 / Changelog
 
+- **0.1.15**（12-15）新增 DSH 插件图标（蓝底白色 GitHub 猫图标），同步更新 `assets/icon-180.png`；`package.json` 声明 `icon` 指向 `assets/icon.webp`，插件列表不再显示默认蓝点图标，功能无变化
 - **0.1.14**（12-15）修复未登录时仍显示个人头像：默认头像改为中性灰色用户剪影，清除 token 后回退默认头像
 - **0.1.13**（12-15）体验与可靠性优化：登录后自动加载仓库、选仓库自动加载分支；推送结果/跳过明细、失败明细、token 过期与网络错误提示；宿主改为先校验新 token 再保存，并加强推送保护
 - **0.1.12**（12-14）深色模式仓库下拉文字看不清的问题修复
