@@ -39,7 +39,7 @@ const TRUSTED_CAS = (() => {
   }
 })()
 
-/** 最小 https 客户端：返回和 fetch 一样的 ok / status / text() / json()。 */
+/** 最小 https 客户端：返回和 fetch 一样的 ok / status / headers.get() / text() / json() / arrayBuffer()。 */
 function httpsFetch(url, init) {
   return new Promise((resolve, reject) => {
     const u = new URL(url)
@@ -57,20 +57,27 @@ function httpsFetch(url, init) {
     }, (res) => {
       const chunks = []
       res.on('data', (c) => chunks.push(c))
+      res.on('error', reject)
       res.on('end', () => {
-        const text = Buffer.concat(chunks).toString('utf8')
+        const buffer = Buffer.concat(chunks)
         const status = res.statusCode || 0
+        const headerMap = {}
+        for (const [key, value] of Object.entries(res.headers || {})) {
+          headerMap[key.toLowerCase()] = Array.isArray(value) ? value.join(', ') : String(value || '')
+        }
         resolve({
           ok: status >= 200 && status < 300,
           status,
-          text: () => Promise.resolve(text),
-          json: () => Promise.resolve(JSON.parse(text)),
+          headers: { get: (name) => headerMap[String(name).toLowerCase()] || null },
+          text: () => Promise.resolve(buffer.toString('utf8')),
+          json: () => Promise.resolve(JSON.parse(buffer.toString('utf8'))),
+          arrayBuffer: () => Promise.resolve(buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength)),
         })
       })
     })
     req.on('error', reject)
-    const timeout = init && init.timeoutMs ? init.timeoutMs : 15000
-    req.setTimeout(timeout, () => req.destroy(new Error('timeout')))
+    const timeout = init && init.timeoutMs !== undefined ? init.timeoutMs : 15000
+    if (timeout > 0) req.setTimeout(timeout, () => req.destroy(new Error('timeout')))
     if (body !== null) req.write(body)
     req.end()
   })
@@ -137,28 +144,36 @@ async function readConfig() {
       token: typeof parsed.token === 'string' ? parsed.token : '',
       login: typeof parsed.login === 'string' ? parsed.login : '',
       avatar: typeof parsed.avatar === 'string' ? parsed.avatar : '',
+      avatarData: typeof parsed.avatarData === 'string' ? parsed.avatarData : '',
     }
   } catch (error) {
-    return { token: '', login: '', avatar: '' }
+    return { token: '', login: '', avatar: '', avatarData: '' }
   }
 }
 
 async function saveConfig(config) {
-  await writeFile(CONFIG_PATH, JSON.stringify(config, null, 2), 'utf8')
+  const normalized = {
+    token: typeof config.token === 'string' ? config.token : '',
+    login: typeof config.login === 'string' ? config.login : '',
+    avatar: typeof config.avatar === 'string' ? config.avatar : '',
+    avatarData: typeof config.avatarData === 'string' ? config.avatarData : '',
+  }
+  await writeFile(CONFIG_PATH, JSON.stringify(normalized, null, 2), { encoding: 'utf8', mode: 0o600 })
 }
 
 /** 统一请求：把 GitHub 的 status + message 翻成中文提示。 */
 async function gh(path, options) {
-  const config = await readConfig()
-  if (config.token === '') return { ok: false, code: 401, error: '还没填 GitHub token' }
   const opts = options || {}
+  const config = await readConfig()
+  const token = opts.token !== undefined ? opts.token : config.token
+  if (token === '') return { ok: false, code: 401, error: '还没填 GitHub token' }
   let res
   try {
     res = await httpsFetch(API + path, {
       method: opts.method || 'GET',
       headers: {
         accept: 'application/vnd.github+json',
-        authorization: 'Bearer ' + config.token,
+        authorization: 'Bearer ' + token,
         'x-github-api-version': '2022-11-28',
         'user-agent': 'dsh-github-desk',
         ...(opts.body === undefined ? {} : { 'content-type': 'application/json' }),
@@ -167,7 +182,8 @@ async function gh(path, options) {
       timeoutMs: opts.timeoutMs || 15000,
     })
   } catch (error) {
-    return { ok: false, code: 0, error: '连不上 api.github.com：' + String((error && error.message) || error) }
+    const raw = String((error && error.message) || error)
+    return { ok: false, code: 0, error: '连不上 api.github.com：' + (raw === 'timeout' ? '请求超时' : raw) }
   }
   const text = await res.text()
   let data = null
@@ -191,8 +207,9 @@ async function collectFiles(root, maxFiles) {
   const files = []
   const skipped = []
   const rootAbs = root.replace(/[\\/]+$/, '')
+  let overflowCount = 0
+  const overflowPaths = []
   async function walk(dir) {
-    if (files.length >= maxFiles) return
     let entries
     try {
       entries = await readdir(dir, { withFileTypes: true })
@@ -200,8 +217,8 @@ async function collectFiles(root, maxFiles) {
       skipped.push({ path: dir, reason: '读不到目录：' + String((error && error.code) || error) })
       return
     }
+    entries.sort((a, b) => a.name.localeCompare(b.name))
     for (const entry of entries) {
-      if (files.length >= maxFiles) return
       const full = join(dir, entry.name)
       if (entry.isDirectory()) {
         if (SKIP_DIRS[entry.name] === true) continue
@@ -210,16 +227,30 @@ async function collectFiles(root, maxFiles) {
       }
       if (entry.isFile() !== true) continue
       let info
-      try { info = await stat(full) } catch (error) { continue }
+      try { info = await stat(full) } catch (error) {
+        skipped.push({ path: full.slice(rootAbs.length).split(sep).join('/').replace(/^\/+/, ''), reason: '读不到文件信息' })
+        continue
+      }
       const rel = full.slice(rootAbs.length).split(sep).join('/').replace(/^\/+/, '')
       if (info.size > MAX_FILE_BYTES) {
         skipped.push({ path: rel, reason: '超过 100MB，GitHub 单文件硬上限（更大的文件要 Git LFS）' })
+        continue
+      }
+      if (files.length >= maxFiles) {
+        overflowCount++
+        if (overflowPaths.length < 5) overflowPaths.push(rel)
         continue
       }
       files.push({ path: rel, abs: full, size: info.size })
     }
   }
   await walk(rootAbs)
+  if (overflowCount > 0) {
+    skipped.push({
+      path: overflowPaths.join('、') + (overflowCount > overflowPaths.length ? ' 等 ' + overflowCount + ' 个文件' : ''),
+      reason: '超过单次推送 ' + maxFiles + ' 个文件上限，本次未上传',
+    })
+  }
   return { root: rootAbs, files, skipped }
 }
 
@@ -228,7 +259,8 @@ async function fetchAvatarData(url) {
   try {
     const res = await httpsFetch(url, { headers: { 'User-Agent': 'dsh-github-desk' }, timeoutMs: 8000 })
     if (!res.ok) return ''
-    const type = res.headers.get('content-type') || 'image/png'
+    const rawType = String(res.headers.get('content-type') || 'image/png').split(';')[0].trim().toLowerCase()
+    const type = /^image\/[a-z0-9.+-]+$/.test(rawType) ? rawType : 'image/png'
     const buf = Buffer.from(await res.arrayBuffer())
     if (buf.length === 0 || buf.length > 512 * 1024) return ''
     return 'data:' + type + ';base64,' + buf.toString('base64')
@@ -240,31 +272,43 @@ async function fetchAvatarData(url) {
 async function handleStatus(res) {
   const config = await readConfig()
   if (config.token === '') {
-    sendJson(res, 200, { ok: true, hasToken: false, login: '', avatar: '', configPath: CONFIG_PATH })
+    sendJson(res, 200, { ok: true, hasToken: false, login: '', avatar: '', avatarData: '', tokenValid: false, tokenError: null, configPath: CONFIG_PATH })
     return
   }
-  if (config.avatarData !== '' && config.login !== '') {
+  const me = await gh('/user')
+  if (me.ok === true) {
+    const next = {
+      token: config.token,
+      login: me.data.login,
+      avatar: typeof me.data.avatar_url === 'string' ? me.data.avatar_url : '',
+      avatarData: config.avatarData,
+    }
+    if (next.avatarData === '' || next.avatar !== config.avatar || next.login !== config.login) {
+      const cached = await fetchAvatarData(next.avatar)
+      if (cached !== '') next.avatarData = cached
+    }
+    await saveConfig(next)
     sendJson(res, 200, {
       ok: true,
       hasToken: true,
-      login: config.login,
-      avatar: config.avatar,
-      avatarData: config.avatarData,
+      login: next.login,
+      avatar: next.avatar,
+      avatarData: next.avatarData,
       tokenValid: true,
       tokenError: null,
       configPath: CONFIG_PATH,
     })
     return
   }
-  const me = await gh('/user')
+  // 网络不可用或 GitHub 临时出错时不要清掉本地 token，只回到缓存资料并告诉客户端校验失败。
   sendJson(res, 200, {
     ok: true,
     hasToken: true,
-    login: me.ok === true ? me.data.login : config.login,
-    avatar: me.ok === true ? me.data.avatar_url : config.avatar,
-    avatarData: config.avatarData || '',
-    tokenValid: me.ok === true,
-    tokenError: me.ok === true ? null : me.error,
+    login: config.login,
+    avatar: config.avatar,
+    avatarData: config.avatarData,
+    tokenValid: false,
+    tokenError: me.error,
     configPath: CONFIG_PATH,
   })
 }
@@ -274,10 +318,9 @@ async function handleToken(req, res) {
   if (body.ok !== true) { sendJson(res, 400, { ok: false, error: body.error }); return }
   const token = typeof body.value.token === 'string' ? body.value.token.trim() : ''
   if (token === '') { sendJson(res, 400, { ok: false, error: 'token 不能为空' }); return }
-  await saveConfig({ token, login: '', avatar: '' })
-  const me = await gh('/user')
+  // 先在内存里校验新 token，确认有效后才落盘；校验失败不能把用户原来可用的 token 抹掉。
+  const me = await gh('/user', { token })
   if (me.ok !== true) {
-    await saveConfig({ token: '', login: '', avatar: '' })
     sendJson(res, 400, { ok: false, error: me.error })
     return
   }
@@ -307,13 +350,20 @@ async function handleBranches(url, res) {
   const owner = url.searchParams.get('owner') || ''
   const repo = url.searchParams.get('repo') || ''
   if (owner === '' || repo === '') { sendJson(res, 400, { ok: false, error: '需要 owner 和 repo' }); return }
-  const info = await gh('/repos/' + owner + '/' + repo)
-  const list = await gh('/repos/' + owner + '/' + repo + '/branches?per_page=100')
-  sendJson(res, list.ok === true ? 200 : 500, {
-    ok: list.ok === true,
-    error: list.ok === true ? null : list.error,
-    defaultBranch: info.ok === true ? info.data.default_branch : '',
-    empty: info.ok === true ? info.data.size === 0 : false,
+  const base = '/repos/' + owner + '/' + repo
+  const info = await gh(base)
+  if (info.ok !== true) { sendJson(res, 500, { ok: false, error: info.error }); return }
+  const empty = info.data.size === 0
+  const list = await gh(base + '/branches?per_page=100')
+  if (list.ok !== true && (empty !== true && list.code !== 409)) {
+    sendJson(res, 500, { ok: false, error: list.error, defaultBranch: info.data.default_branch || '', empty: false, branches: [] })
+    return
+  }
+  sendJson(res, 200, {
+    ok: true,
+    error: null,
+    defaultBranch: info.data.default_branch || '',
+    empty,
     branches: list.ok === true ? list.data.map((row) => row.name) : [],
   })
 }
@@ -337,7 +387,7 @@ async function handleCommits(url, res) {
   })
 }
 
-/** 推送：blob -> tree(base_tree) -> commit(parents) -> 更新 ref。 */
+/** 推送：blob -> tree(base_tree) -> commit(parents) -> 更新 ref。分支不存在时从默认分支创建。 */
 async function handlePush(req, res) {
   const body = await readJson(req, 256 * 1024)
   if (body.ok !== true) { sendJson(res, 400, { ok: false, error: body.error }); return }
@@ -355,15 +405,46 @@ async function handlePush(req, res) {
   const collected = await collectFiles(dir, MAX_FILES)
   if (collected.files.length === 0) { sendJson(res, 400, { ok: false, error: '目录里没有可提交的文件（可能全是 node_modules / 空目录）' }); return }
 
-  const head = await gh('/repos/' + owner + '/' + repo + '/git/ref/heads/' + encodeURIComponent(branch))
+  const base = '/repos/' + owner + '/' + repo
+  const encodePath = (name) => name.split('/').map(encodeURIComponent).join('/')
+  const headPath = base + '/git/ref/heads/' + encodePath(branch)
+  const head = await gh(headPath)
   let parentSha = null
   let baseTree = null
   let headOk = head.ok === true
+  let isEmpty = false
   if (headOk === true) {
     parentSha = head.data.object.sha
-    const commit = await gh('/repos/' + owner + '/' + repo + '/git/commits/' + parentSha)
-    if (commit.ok === true) baseTree = commit.data.tree.sha
-  } else if (head.code !== 409 && head.code !== 404) {
+    const commit = await gh(base + '/git/commits/' + parentSha)
+    if (commit.ok !== true) { sendJson(res, 500, { ok: false, error: '读取分支最新 commit 失败：' + commit.error }); return }
+    baseTree = commit.data.tree.sha
+  } else if (head.code === 409 || head.code === 404) {
+    const info = await gh(base)
+    if (info.ok !== true) { sendJson(res, 500, { ok: false, error: '读取仓库失败：' + info.error }); return }
+    isEmpty = info.data.size === 0
+    if (!isEmpty) {
+      // 非空仓库只是目标分支还不存在：从默认分支的 head 建一个新分支。
+      const defaultBranch = typeof info.data.default_branch === 'string' ? info.data.default_branch : ''
+      if (defaultBranch === '') { sendJson(res, 500, { ok: false, error: '分支不存在，而且仓库没有默认分支：' + branch }); return }
+      const def = await gh(base + '/git/ref/heads/' + encodePath(defaultBranch))
+      if (def.ok !== true) { sendJson(res, 500, { ok: false, error: '读取默认分支 ' + defaultBranch + ' 失败：' + def.error }); return }
+      let useSha = def.data.object.sha
+      let branchReady = false
+      const created = await gh(base + '/git/refs', { method: 'POST', body: { ref: 'refs/heads/' + branch, sha: useSha } })
+      if (created.ok === true) branchReady = true
+      if (branchReady !== true && created.code === 422) {
+        // 可能是并发创建：再读一次，存在就接着用。
+        const retry = await gh(headPath)
+        if (retry.ok === true) { useSha = retry.data.object.sha; branchReady = true }
+      }
+      if (branchReady !== true) { sendJson(res, 500, { ok: false, error: '分支不存在，创建分支失败：' + created.error }); return }
+      parentSha = useSha
+      const parent = await gh(base + '/git/commits/' + parentSha)
+      if (parent.ok !== true) { sendJson(res, 500, { ok: false, error: '读取默认分支 ' + defaultBranch + ' 的最新 commit 失败：' + parent.error }); return }
+      baseTree = parent.data.tree.sha
+      headOk = true
+    }
+  } else {
     sendJson(res, 500, { ok: false, error: '读取分支失败：' + head.error })
     return
   }
@@ -378,37 +459,49 @@ async function handlePush(req, res) {
       sendJson(res, 500, { ok: false, error: '仓库是空的，且第一个文件读不到：' + first.path })
       return
     }
-    const putPath = '/repos/' + owner + '/' + repo + '/contents/' + first.path.split('/').map(encodeURIComponent).join('/')
+    const putPath = base + '/contents/' + encodePath(first.path)
     const encoded = bytes.toString('base64')
-    let put = await gh(putPath, { method: 'PUT', body: { message, content: encoded, branch } })
+    let put = await gh(putPath, { method: 'PUT', body: { message, content: encoded, branch }, timeoutMs: 180000 })
     if (put.ok !== true && put.code === 422) {
-      put = await gh(putPath, { method: 'PUT', body: { message, content: encoded } })
+      put = await gh(putPath, { method: 'PUT', body: { message, content: encoded }, timeoutMs: 180000 })
     }
     if (put.ok !== true) {
       sendJson(res, 500, { ok: false, error: '仓库是空的，先建初始提交也失败了：' + put.error })
       return
     }
-    const again = await gh('/repos/' + owner + '/' + repo + '/git/ref/heads/' + encodeURIComponent(branch))
+    const again = await gh(headPath)
     if (again.ok !== true) {
       sendJson(res, 500, { ok: false, error: '初始提交建好了但读不到分支：' + again.error })
       return
     }
     parentSha = again.data.object.sha
-    const boot = await gh('/repos/' + owner + '/' + repo + '/git/commits/' + parentSha)
-    if (boot.ok === true) baseTree = boot.data.tree.sha
+    const boot = await gh(base + '/git/commits/' + parentSha)
+    if (boot.ok !== true) { sendJson(res, 500, { ok: false, error: '初始提交建好了但读不到它的 tree：' + boot.error }); return }
+    baseTree = boot.data.tree.sha
     headOk = true
   }
 
   const entries = []
   const failed = []
-  for (let i = 0; i < collected.files.length; i += 8) {
-    const slice = collected.files.slice(i, i + 8)
+  let cursor = 0
+  while (cursor < collected.files.length) {
+    // 最多 8 个一并发，且一批原始字节不超过 32MB；大文件单独顺序上传，避免 base64 峰值爆内存。
+    const slice = []
+    let batchBytes = 0
+    while (cursor < collected.files.length && slice.length < 8) {
+      const candidate = collected.files[cursor]
+      if (slice.length > 0 && batchBytes + candidate.size > 32 * 1024 * 1024) break
+      slice.push(candidate)
+      batchBytes += candidate.size
+      cursor++
+    }
     const results = await Promise.all(slice.map(async (file) => {
       let content
       try { content = await readFile(file.abs) } catch (error) { return { file, error: '读不到文件' } }
-      const blob = await gh('/repos/' + owner + '/' + repo + '/git/blobs', {
+      const blob = await gh(base + '/git/blobs', {
         method: 'POST',
         body: { content: content.toString('base64'), encoding: 'base64' },
+        timeoutMs: 180000,
       })
       if (blob.ok !== true) return { file, error: blob.error }
       return { file, sha: blob.data.sha }
@@ -427,7 +520,7 @@ async function handlePush(req, res) {
     return
   }
 
-  const tree = await gh('/repos/' + owner + '/' + repo + '/git/trees', {
+  const tree = await gh(base + '/git/trees', {
     method: 'POST',
     body: baseTree === null ? { tree: entries } : { base_tree: baseTree, tree: entries },
   })
@@ -435,12 +528,12 @@ async function handlePush(req, res) {
 
   const commitBody = { message, tree: tree.data.sha }
   if (parentSha !== null) commitBody.parents = [parentSha]
-  const commit = await gh('/repos/' + owner + '/' + repo + '/git/commits', { method: 'POST', body: commitBody })
+  const commit = await gh(base + '/git/commits', { method: 'POST', body: commitBody })
   if (commit.ok !== true) { sendJson(res, 500, { ok: false, error: '建 commit 失败：' + commit.error, failed }); return }
 
-  const refPath = '/repos/' + owner + '/' + repo + '/git/refs/heads/' + encodeURIComponent(branch)
-  let ref = parentSha === null
-    ? await gh('/repos/' + owner + '/' + repo + '/git/refs', { method: 'POST', body: { ref: 'refs/heads/' + branch, sha: commit.data.sha } })
+  const refPath = base + '/git/refs/heads/' + encodePath(branch)
+  const ref = parentSha === null
+    ? await gh(base + '/git/refs', { method: 'POST', body: { ref: 'refs/heads/' + branch, sha: commit.data.sha } })
     : await gh(refPath, { method: 'PATCH', body: { sha: commit.data.sha, force: false } })
   if (ref.ok !== true) {
     sendJson(res, 500, {
@@ -520,3 +613,5 @@ export function apply(ctx) {
     return () => { if (typeof dispose === 'function') dispose() }
   }, 'github-desk: routes')
 }
+
+export const __testing = { collectFiles }
