@@ -232,7 +232,9 @@ test("登录后自动加载仓库、头像联动、关闭与清除 token", async
     assert.equal(icon.props["aria-expanded"], "false");
     assert.equal(icon.props["aria-haspopup"], "dialog");
     assert.equal(icon.props["aria-controls"], "dsh-github-desk-panel");
-    assert.ok(rt.findAll((n) => n.tag === "img").some((n) => n.props.src.startsWith("data:image/png;base64,")), "default avatar");
+    const embeddedDefault = /var GH_AVATAR = '([^']+)'/.exec(CODE)[1];
+    assert.ok(embeddedDefault.startsWith("data:image/png;base64,") && embeddedDefault.length < 4000, "compact embedded size-neutral default avatar");
+    assert.ok(rt.findAll((n) => n.tag === "img").some((n) => n.props.src === embeddedDefault), "neutral default avatar when signed out");
     rt.click(icon);
     await rt.waitFor(() => rt.find((n) => n.props.role === "dialog", "dialog") && rt.hasText("GitHub 工作台"), "panel opens");
     await rt.waitFor(() => rt.hasText("保存并验证"), "token form appears");
@@ -288,6 +290,7 @@ test("登录后自动加载仓库、头像联动、关闭与清除 token", async
     await rt.waitFor(() => rt.hasText("已连接"), "panel reopened with state");
     rt.click(rt.button("清除 token"));
     await rt.waitFor(() => rt.hasText("保存并验证") && !rt.storage.has(AVATAR_CACHE), "cleared token and cache");
+    assert.ok(rt.findAll((n) => n.tag === "img").every((n) => n.props.src === embeddedDefault), "avatar returns to neutral default after clearing token");
     assert.ok(rt.hasText("已清除本机保存的 token"));
     assert.equal(rt.calls.filter((c) => c.path === "/github-desk/token/clear").length, 1);
     assert.equal(rt.calls.find((c) => c.path === "/github-desk/token/clear").body && JSON.stringify(rt.calls.find((c) => c.path === "/github-desk/token/clear").body), "{}");

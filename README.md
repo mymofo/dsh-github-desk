@@ -9,6 +9,7 @@ A GitHub panel in the DSH composer toolbar: paste a token once, pick a repo, pus
 
 ## 更新日志 / Changelog
 
+- **0.1.14**（12-15）修复未登录时仍显示个人头像：默认头像改为中性灰色用户剪影，清除 token 后回退默认头像
 - **0.1.13**（12-15）体验与可靠性优化：登录后自动加载仓库、选仓库自动加载分支；推送结果/跳过明细、失败明细、token 过期与网络错误提示；宿主改为先校验新 token 再保存，并加强推送保护
 - **0.1.12**（12-14）深色模式仓库下拉文字看不清的问题修复
 - **0.1.11**（12-14）修复 GitHub 连不上（宿主改用系统证书库校验证书）；单文件上限 5 MB → 100 MB
@@ -18,7 +19,7 @@ A GitHub panel in the DSH composer toolbar: paste a token once, pick a repo, pus
 - **0.1.7**（12-13）上架插件市场：`dsh.bundle`、图标、4 张截图
 - **0.1.6**（12-13）空仓库首次推送后等待公开权限，避免 404
 
-*0.1.13 — UX and reliability polish: repos auto-load after sign-in, branches auto-load after picking a repo, detailed push/skip/failure feedback, clearer expired-token and network errors; the host validates a replacement token before saving it and hardens push safeguards. 0.1.12 — dark mode dropdown legibility fix. 0.1.11 — fixes GitHub connectivity (host now trusts the system CA store); per-file limit 5 MB → 100 MB. 0.1.10 — README changelog synced through 0.1.9. 0.1.9 — npm package now includes screenshots.json, assets/ and CHANGELOG.md. 0.1.8 — dark mode fix: panel, inputs and selects no longer render on white. 0.1.7 — marketplace listing: bundle, icon, four screenshots. 0.1.6 — wait for visibility after the first push to an empty repo.*
+*0.1.14 — neutral gray default avatar shown when signed out and restored after clearing the token. 0.1.13 — UX and reliability polish: repos auto-load after sign-in, branches auto-load after picking a repo, detailed push/skip/failure feedback, clearer expired-token and network errors; the host validates a replacement token before saving it and hardens push safeguards. 0.1.12 — dark mode dropdown legibility fix. 0.1.11 — fixes GitHub connectivity (host now trusts the system CA store); per-file limit 5 MB → 100 MB. 0.1.10 — README changelog synced through 0.1.9. 0.1.9 — npm package now includes screenshots.json, assets/ and CHANGELOG.md. 0.1.8 — dark mode fix: panel, inputs and selects no longer render on white. 0.1.7 — marketplace listing: bundle, icon, four screenshots. 0.1.6 — wait for visibility after the first push to an empty repo.*
 
 [完整日志 / Full changelog →](CHANGELOG.md)
 
