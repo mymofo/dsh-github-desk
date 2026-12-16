@@ -10,7 +10,7 @@ A GitHub panel in the DSH composer toolbar: paste a token once, pick a repo, pus
 
 ## 更新日志 / Changelog
 
-- **0.2.0**（12-16）新增「发布助手」页签（「手动推送」仍在首位且默认）：只读识别 DSH 插件、npm 包或普通仓库，按勾选范围生成交给当前会话 AI 的发布委托；委托不直接发布，npm 发布仍需确认。已上架的市场项自动锁定并提示随 npm 更新，状态未知时暂停并允许重新核对，避免把更新包重复申请上架。手动推送新增系统「选择文件夹」与「重置」：取消选择保留原路径，重置不清 token、登录状态或已加载的仓库列表；关闭再打开保留仓库、分支、目录、提交说明、页签、识别结果与勾选范围。同步 3 张实机截图，客户端 21/21、宿主 10/10 离线测试通过。
+- **0.2.0**（12-16）新增「发布助手」页签（「手动推送」仍在首位且默认）：只读识别 DSH 插件、npm 包或普通仓库，按勾选范围生成交给当前会话 AI 的发布委托；委托不直接发布，npm 发布仍需确认。已上架的市场项自动锁定并提示随 npm 更新，状态未知时暂停并允许重新核对，避免把更新包重复申请上架。手动推送新增系统「选择文件夹」与「重置」：取消选择保留原路径，重置不清 token、登录状态或已加载的仓库列表；关闭再打开保留仓库、分支、目录、提交说明、页签、识别结果与勾选范围。同步 3 张实机截图，客户端 21/21、宿主 10/10 离线测试通过。仓库清理：移除旧的联网验收脚本与未引用的海报，npm 包不再包含 `docs`。
 
 <details>
 <summary>0.1.16 及更早版本（点击展开）</summary>
@@ -75,11 +75,9 @@ If you don't use Git, publishing a folder means learning init / add / commit / p
 ```bash
 git clone https://github.com/mymofo/dsh-github-desk
 # index.js 是宿主半，client.js 是界面半；改 client.js 刷页面，改 index.js 重启 DSH
-# 验收（需本机有已保存的 GitHub token）：
+# 验收（离线，不需要 token）：
 #   test-client.mjs  —— 界面状态/交互回归（不联网）
-#   test-host.mjs    —— collectFiles 与本地宿主只读接口/换 token 回滚回归
 #   test-host-offline.mjs —— 宿主离线回归：原子写入、旧校验回写保护、路径收集、只读项目预检、市场目录核对、异常兜底
-#   test-live.mjs    —— 在临时分支上真实推送并自动清理
 ```
 
 ## License
