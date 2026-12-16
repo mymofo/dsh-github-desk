@@ -225,7 +225,7 @@ window.__ModuleLoader__.load({
     var directoryPickerRemote = null
     var ASSIST_SCOPES = [
       { id: 'github', title: 'GitHub 发布', desc: '审查改动与敏感文件，提交并创建 Release' },
-      { id: 'npm', title: 'npm 发布', desc: '检查版本与包内容，发布后验证结果' },
+      { id: 'npm', title: 'npm 发布', desc: '检查版本、登录状态与包内容，发布后验证结果' },
       { id: 'market', title: '插件市场上架', desc: '整理资料并提交市场 PR，跟踪审核', tag: '仅 DSH 插件' },
     ]
     var ASSIST_EMPTY_SCOPES = { github: false, npm: false, market: false }
@@ -339,7 +339,7 @@ window.__ModuleLoader__.load({
       var versionText = cleanDelegationText(payload.version, 128)
       var lines = [
         '【GitHub 工作台 · 发布助手委托】',
-        '请先在当前会话里做只读检查，向我说明现状、风险、拟执行的步骤和需要我确认或手工操作的事项；在我明确确认之前，不要执行任何会改变远端仓库、npm registry 或插件市场的动作。',
+        '请担任本次发布的引导助手：先在当前会话里做只读检查，用通俗中文向我说明现状、风险、拟执行的步骤和需要我确认或手工操作的事项；在我明确确认之前，不要执行任何会改变远端仓库、npm registry 或插件市场的动作。',
         '',
         '- 项目目录：' + dirText,
         '- GitHub 仓库：' + repoText,
@@ -349,9 +349,32 @@ window.__ModuleLoader__.load({
       if (nameText !== '') lines.push('- 包名与版本：' + nameText + (versionText !== '' ? '@' + versionText : '（未识别版本）'))
       lines.push('- 本次只授权的范围：' + labels.join('、'))
       lines.push('', '边界约束：只处理上面列出的范围，不要顺手扩展到未勾选的事项。')
-      if (scopes.indexOf('npm') >= 0) lines.push('npm 正式发布前必须再次取得我的明确确认；npm 登录、OTP、首次发布和组织权限等由我手工处理。')
+      lines.push(
+        '',
+        '通用引导要求：',
+        '1. 先说清楚“现在有什么、还缺什么、下一步由谁做”，一次只推进一个需要我确认的节点；不要因为我点了 AI 辅助就当作已经授权发布。',
+        '2. 对首次使用的用户不要假设我懂命令、2FA、PAT 或 PR：先解释每一步的目的，再给可照做的操作；失败时说明可能原因和最小修复办法，不要盲目重试或绕过权限，也不要在我确认前声称成功。',
+        '3. 凡是需要登录、密码、OTP、访问令牌或组织授权的操作，都由我本人在浏览器或本机终端完成；不要让我把密码、OTP、token 发到对话里，也不要写入项目文件、提交、日志或命令参数。'
+      )
+      if (scopes.indexOf('npm') >= 0) lines.push(
+        '',
+        'npm 发布（新用户逐项引导）：',
+        '1. 先只读检查 npm 登录/令牌状态、当前 registry、目标包名是否可用、是否已有发布权限以及目标版本是否已存在。检查失败或未登录时先停下告诉我，不要凭猜测尝试发布。',
+        '2. 如果我没有 npm 账号或登录/令牌不可用：请先停下，按我的情况给出官方入口和分步指引——到 npm 官网注册并验证邮箱、开启 2FA；在本机终端用交互式 npm login 完成浏览器/OTP 验证；或到 npm 官网创建最小权限的 granular access token 后由我在本机配置。OTP 只在本机终端或官网输入；完成后再让我告诉你，并做只读复核。',
+        '3. 如果要用 scoped 包名（@scope/name）而没有该组织的发布权限，说明需要什么权限，让我联系组织管理员或改用我有权限的包名；不要擅自改包名、scope、private 字段或版本号。',
+        '4. npm 同一版本不可覆盖：若目标版本已存在，立即停下并说明，不要自行升版本、重复发布或更换 registry。首次发布的新包以 registry 中实际的 dist-tags 和可访问的 tarball 为准；同步延迟时报告“待确认”，不要宣称成功或反复重发。',
+        '5. 正式发布前必须再次展示包名、版本、将包含的文件/dry-run 摘要和要执行的命令，取得我的明确确认后再发布；npm 正式发布前必须再次取得我的明确确认。发布后核对 registry 版本、tarball 和 npm 页面；包括 2FA/OTP、首次发布和组织权限在内的登录授权始终由我本人完成。'
+      )
       if (scopes.indexOf('market') >= 0) {
-        lines.push('插件市场是可选上架，不代表保证收录。执行任何市场相关操作前，必须先查最新的插件市场目录（同时核对 npm 包名和插件显示名，注意目录可能有同步延迟）：如果该插件已经上架，不得按“新插件申请上架”流程重走一遍、重复提交 PR 或让维护者重复审核更新包；应告诉我已上架，后续更新随 npm 发布由市场自动同步，并按已授权范围继续发布与验证。只有确认尚未收录、且我再次明确确认后，才可按新插件流程准备上架申请。若无法确认是否已收录，不要假设未上架、不要提交市场申请，向我说明待确认。')
+        lines.push(
+          '',
+          '插件市场上架（新用户逐项引导：从了解规则到提交后跟踪都要讲清楚；它是可选申请，由维护者人工审核，不代表提交就能收录）：',
+          '1. 执行任何市场相关操作前，必须先查最新的插件市场目录（同时核对 npm 包名、插件显示名和仓库地址，注意目录和 npm 同步可能有延迟）：如果该插件已经上架，即使目录中的版本暂时落后，也不得按“新插件申请上架”流程重走一遍、重复提交 PR 或让维护者重复审核更新包；应告诉我已上架并继续按已授权范围发布验证。已上架后的新版本、README 和截图更新走自动同步，无需再次申请。只有确认尚未收录、且我再次明确确认后，才可按插件市场新投稿流程准备申请。若目录查询失败、超时或字段不全，则无法确认是否已收录。若无法确认是否已收录，不要假设未上架、不要提交市场申请，向我说明待确认并让我决定是否重新核对。',
+          '2. 对确认未收录的新插件，先用通俗的话解释什么是插件市场 PR、fork、分支、CI 和人工审核，并带我对照当时最新的贡献指南逐项自查；不要直接投递一个不满足条件的仓库。至少要核对：这是真实可用的 DSH 插件而非占位或纯 README；package.json 正确声明 dsh.bundle 与对应插件的 cordis.patch.yml（只有 dsh.client 不能作为可安装插件上架）；仓库公开且创建已满 1 天、仍在维护；仓库已添加 dsh-plugin topic；有本项目 GitHub 仓库的 fork/PR 权限；如需用 npm 包展示版本/下载量，包要实际可安装且 repository 字段指回本仓库（npm 并不影响市场是否收录，未发 npm 时说明源码安装或 Release 预构建 tarball 等可选方案）。任何条件不满足，都要具体说清缺什么、怎么补；尤其仓库未满 1 天时告诉我现在不能投，满足后再继续，不要开无效 PR。',
+          '3. 资料要按当时最新贡献指南准备：通常只需在插件市场仓库新增 data/plugins/<owner>__<repo>.yml（monorepo 子包用对应的 <owner>__<repo>--<子目录>.yml 或指南要求的 slug），写准确的 url、name（通常是 owner/repo，monorepo 为 owner/repo#子包名）、最贴近的 category、单行且以句点结尾的 description.en；中文描述可选；可选 icon 为 GitHub 托管位图；一般不要手填 npm 字段，不要修改生成的 README，也不要碰别人的条目。一个 PR 最多 3 条，通常只提交自己这一个插件。截图由自己仓库的 screenshots.json 声明（1–8 张、相对路径不越界、GitHub 托管图片），无需为此改市场仓库。若指南已更新，以最新要求为准。',
+          '4. 提交前先向我展示准备写入的完整条目内容、目标市场仓库与分支、将要提交的文件、PR 标题/正文，以及自动检查与人工审核分别看什么。必须等我明确确认后才可以用我的 GitHub 身份 fork、建分支、提交或开 PR；若我还没有可用的 GitHub 登录或 PR 权限，先停下指导我在 GitHub 官网完成（密码、OTP、token 由我本人输入，不发到对话里）。不要擅自修改我的仓库设置、发 Release、改 package.json 或执行其他未授权动作。',
+          '5. PR 打开不等于上架成功。提交后把 PR 链接和编号告诉我，并跟踪 CI、维护者反馈和合并状态：自动检查失败时先翻译成人话，再给最小修复，只改当前 PR 分支并在同一 PR 留一条说明，不要重开重复 PR 或刷评论；若被要求修改、被标记 held: author 或长时间等待，说明这是待处理而非已通过，并按当时指南协助补正。最终是否收录由维护者决定，不能保证过审或给出确定上线时间；合并后提醒我关注市场同步，仍有延迟时先标注待确认而不要重复申请。'
+        )
       }
       return lines.join('\n')
     }
@@ -1079,7 +1102,7 @@ window.__ModuleLoader__.load({
             } else if (marketRowState === 'absent') {
               marketTag = '未收录'
               marketTone = ' market-state'
-              scopeDesc = '目录暂未收录，可整理资料提交新上架申请；执行前仍会复核。'
+              scopeDesc = '目录暂未收录；AI 会先核对上架条件，再指导准备新申请，执行前仍会复核。'
             } else {
               marketTag = '核对中…'
               marketTone = ' market-state'
@@ -1117,7 +1140,7 @@ window.__ModuleLoader__.load({
           h('svg', { width: 13, height: 13, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', style: { flex: '0 0 auto', marginTop: 2 } },
             h('path', { d: 'M12 3 5 6v5c0 4.4 2.9 8 7 10 4.1-2 7-5.6 7-10V6l-7-3Z' }),
             h('path', { d: 'm9 12 2.2 2.2L15.5 10' })),
-          h('span', null, h('b', null, '先审查，再执行。 '), 'npm 正式发布前仍需你确认；' + (allowed.indexOf('market') >= 0 ? '已上架插件不会重复申请上架。' : '市场上架由维护者审核。'))))
+          h('span', null, h('b', null, '先审查，再执行。 '), '新手上路先跟着 AI 的步骤做；npm 正式发布前仍需你确认。' + (allowed.indexOf('market') >= 0 ? '已上架插件不会重复申请上架。' : '市场上架由维护者审核。'))))
 
         if (hint !== '') out.push(h('div', { key: 'assist-hint', className: 'dsh-gd-assist-hint', role: 'status' }, hint))
         if (!hasSession) out.push(h('div', { key: 'assist-session-hint', className: 'dsh-gd-assist-hint', role: 'status' }, '未绑定当前会话输入，暂时不能交给 AI。'))

@@ -896,6 +896,19 @@ test("发布助手：手动在前、按项目类型给范围、只把勾选的�
     assert.ok(!draft.includes("插件市场上架"), "unchecked scope must not leak into the delegated prompt");
     assert.ok(draft.includes("只读检查") && draft.includes("不要执行任何会改变远端仓库、npm registry 或插件市场的动作"));
     assert.ok(draft.includes("npm 正式发布前必须再次取得我的明确确认"));
+    assert.ok(draft.includes("通用引导要求") && draft.includes("一次只推进一个需要我确认的节点"));
+    assert.ok(draft.includes("npm 发布（新用户逐项引导）"));
+    assert.ok(draft.includes("npm 登录/令牌状态") && draft.includes("查看") === false);
+    assert.ok(draft.includes("没有 npm 账号或登录/令牌不可用"));
+    assert.ok(draft.includes("npm 官网注册并验证邮箱、开启 2FA"));
+    assert.ok(draft.includes("在本机终端用交互式 npm login"));
+    assert.ok(draft.includes("最小权限的 granular access token"));
+    assert.ok(draft.includes("不要让我把密码、OTP、token 发到对话里"));
+    assert.ok(draft.includes("npm 同一版本不可覆盖"));
+    assert.ok(draft.includes("不要自行升版本"));
+    assert.ok(draft.includes("首次发布的新包以 registry 中实际的 dist-tags 和可访问的 tarball 为准"));
+    assert.ok(draft.includes("不要擅自改包名、scope、private 字段或版本号"));
+    assert.ok(!draft.includes("插件市场上架（新用户逐项引导"), "unchecked market onboarding must be absent");
     assert.ok(!draft.includes("插件市场上架只代表准备资料"), "unchecked market caveat is not included");
     assert.ok(rt.hasText("已交给当前会话"));
     assert.ok(rt.hasText("不会自动发布"));
@@ -970,6 +983,8 @@ test("发布助手：市场已收录的 DSH 插件锁定上架选项，不把更
     assert.ok(draft.includes("- 本次只授权的范围：GitHub 发布"));
     assert.ok(!draft.includes("插件市场上架"));
     assert.ok(!draft.includes("必须先查最新的插件市场目录"));
+    assert.ok(!draft.includes("插件市场上架（新用户逐项引导"));
+    assert.ok(!draft.includes("npm 发布（新用户逐项引导"), "unchecked npm onboarding must be absent");
     assert.ok(rt.calls.every((call) => call.method === "GET"));
   } finally { rt.unmount(); }
 });
@@ -1026,6 +1041,19 @@ test("发布助手：市场状态未知时暂停勾选并可重试，只有确�
     assert.ok(draft.includes("不得按“新插件申请上架”流程重走一遍"));
     assert.ok(draft.includes("只有确认尚未收录、且我再次明确确认后"));
     assert.ok(draft.includes("若无法确认是否已收录，不要假设未上架、不要提交市场申请"));
+    assert.ok(draft.includes("插件市场上架（新用户逐项引导"));
+    assert.ok(draft.includes("可选申请") && draft.includes("不代表提交就能收录"));
+    assert.ok(draft.includes("即使目录中的版本暂时落后"));
+    assert.ok(draft.includes("什么是插件市场 PR、fork、分支、CI 和人工审核"));
+    assert.ok(draft.includes("dsh.bundle") && draft.includes("只有 dsh.client 不能作为可安装插件上架"));
+    assert.ok(draft.includes("公开且创建已满 1 天") && draft.includes("dsh-plugin topic"));
+    assert.ok(draft.includes("npm 并不影响市场是否收录"));
+    assert.ok(draft.includes("data/plugins/<owner>__<repo>.yml"));
+    assert.ok(draft.includes("一个 PR 最多 3 条") && draft.includes("screenshots.json"));
+    assert.ok(draft.includes("必须等我明确确认后才可以用我的 GitHub 身份 fork、建分支、提交或开 PR"));
+    assert.ok(draft.includes("密码、OTP、token 由我本人输入，不发到对话里"));
+    assert.ok(draft.includes("PR 打开不等于上架成功") && draft.includes("held: author"));
+    assert.ok(draft.includes("不能保证过审或给出确定上线时间"));
     // 即使先前在 absent 时勾选过市场，刷新后变成 listed 也必须立刻移出已选范围。
     rt.click(rt.findAll((n) => n.props.role === "tab")[0]);
     rt.click(rt.findAll((n) => n.props.role === "tab")[1]);

@@ -1,6 +1,6 @@
 # dsh-github-desk
 
-在 DSH 输入框工具栏放一枚 GitHub 头像（识图左边）：贴一次 token、选仓库、把本地文件夹推上去。新的「发布助手」页签可以只读检查项目，把 GitHub / npm / 插件市场的发布需求交给当前会话的 AI 助手处理。
+在 DSH 输入框工具栏放一枚 GitHub 头像（识图左边）：贴一次 token、选仓库、把本地文件夹推上去。「发布助手」页签可以只读检查项目，把 GitHub / npm / 插件市场的发布需求交给当前会话的 AI 助手，并且会从你当前最缺的条件开始，一步一步带着第一次发布的人完成。
 
 A GitHub panel in the DSH composer toolbar: paste a token once, pick a repo, push a local folder — no local Git required. The new Publish Assistant tab inspects a project read-only and hands a scoped release brief to the current chat's AI assistant.
 
@@ -10,6 +10,7 @@ A GitHub panel in the DSH composer toolbar: paste a token once, pick a repo, pus
 
 ## 更新日志 / Changelog
 
+- **0.2.1**（12-16）发布助手加入新用户分步引导：先说明白现状、风险和下一步由谁做，涉及登录/2FA/OTP/令牌/组织授权时由本人在浏览器或本机终端完成，凭据不发进对话。npm 引导覆盖注册与邮箱验证、本机登录、最小权限 granular token、首次发布、scope 权限、版本不可覆盖和发布后核对；插件市场引导覆盖 PR/fork/CI/人工审核概念、上架条件自检、条目与 `screenshots.json` 准备、提交前确认、`held: author` 与合并后的同步跟踪。已上架不会按新插件重复申请；未勾选的范围不混入委托。客户端回归 21 项、宿主离线回归 10/10。
 - **0.2.0**（12-16）新增「发布助手」页签（「手动推送」仍在首位且默认）：只读识别 DSH 插件、npm 包或普通仓库，按勾选范围生成交给当前会话 AI 的发布委托；委托不直接发布，npm 发布仍需确认。已上架的市场项自动锁定并提示随 npm 更新，状态未知时暂停并允许重新核对，避免把更新包重复申请上架。手动推送新增系统「选择文件夹」与「重置」：取消选择保留原路径，重置不清 token、登录状态或已加载的仓库列表；关闭再打开保留仓库、分支、目录、提交说明、页签、识别结果与勾选范围。同步 3 张实机截图，客户端 21/21、宿主 10/10 离线测试通过。仓库清理：移除旧的联网验收脚本与未引用的海报，npm 包不再包含 `docs`。
 
 <details>
@@ -27,7 +28,7 @@ A GitHub panel in the DSH composer toolbar: paste a token once, pick a repo, pus
 - **0.1.7**（12-13）上架插件市场：`dsh.bundle`、图标、4 张截图
 - **0.1.6**（12-13）空仓库首次推送后等待公开权限，避免 404
 
-*0.2.0 — Adds the read-only Publish Assistant (scoped AI release briefs, confirmation before release, and duplicate-marketplace safeguards), a native folder picker, Reset (keeps login and cached repositories), and state retained across panel closes. Manual push stays first and default. Updated screenshots; client 21/21 and host 10/10 tests pass. See CHANGELOG.md for earlier releases.*
+*0.2.1 — Turns both release scopes into step-by-step new-user guidance: npm account/2FA/login/token setup, first publish and verification; marketplace eligibility, PR basics, entry/screenshot preparation, confirmation, review and sync tracking. Credentials are handled by the user; already-listed plugins are never resubmitted. 0.2.0 added the read-only Publish Assistant, native folder picker, Reset and retained panel state. Client 21/21 and host 10/10 tests pass. See CHANGELOG.md for earlier releases.*
 </details>
 
 
