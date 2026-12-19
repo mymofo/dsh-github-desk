@@ -353,7 +353,7 @@ test("登录后自动加载仓库、头像联动、关闭与清除 token", async
   } finally { rt.unmount(); }
 });
 
-test("仓库分支联动、推送成功/跳过明细、失败明细", async () => {
+test("仓库分支联动、推送成功/主动未包含明细、失败明细", async () => {
   let pushMode = "defer";
   let resolvePush;
   let rejectPush;
@@ -367,7 +367,7 @@ test("仓库分支联动、推送成功/跳过明细、失败明细", async () =
     }
     if (path === "/github-desk/push") {
       if (pushMode === "defer") return await deferred;
-      return { status: 500, json: { ok: false, error: "建 tree 失败：bad", failed: [{ path: "a.txt", reason: "读不到文件" }, { path: "b.txt", reason: "太大" }] } };
+      return { status: 500, json: { ok: false, error: "建 tree 失败：bad", failed: [{ path: "a.txt", reason: "读不到文件" }, { path: "b.txt", reason: "太大" }], skipped: [{ path: ".env", reason: "敏感文件不提交" }] } };
     }
     throw new Error("unexpected fetch " + path);
   }, { storage: { [AVATAR_CACHE]: JSON.stringify({ login: "mymofo", avatar: "x", avatarData: DATA_AVATAR }) } });
@@ -381,7 +381,7 @@ test("仓库分支联动、推送成功/跳过明细、失败明细", async () =
     assert.ok(rt.textOf(rt.find((n) => n.props.role === "combobox")).includes("mymofo/dsh-github-desk"));
     assert.ok(rt.focused && rt.focused.props.role === "combobox", "focus returns to the select trigger");
     await rt.waitFor(() => { const b = rt.findAll((n) => n.tag === "input" && n.props.list === "dsh-gd-branch-list")[0]; return b && b.props.value === "main" && rt.findAll((n) => n.tag === "option" && n.props.value === "dev").length === 1; }, "branches loaded");
-    assert.ok(rt.hasText("可选已有分支，或直接输入新分支名。"));
+    assert.ok(rt.hasText("可选已有分支，或输入新分支名。"));
     const branchInput = () => rt.find((n) => n.tag === "input" && n.props.list === "dsh-gd-branch-list", "branch input");
     rt.change(branchInput(), "release/v1");
     assert.ok(rt.hasText("分支不存在：推送时会从默认分支新建。"));
@@ -393,18 +393,23 @@ test("仓库分支联动、推送成功/跳过明细、失败明细", async () =
     rt.click(rt.button("推送到 GitHub"));
     assert.ok(rt.hasText("推送中…"));
     assert.equal(rt.button("推送中…").props.disabled, true);
-    assert.equal(rt.button("重置").props.disabled, true, "reset is disabled during push");
+    assert.equal(rt.findAll((n) => n.tag === "button" && rt.textOf(n) === "重置").length, 0, "reset is replaced by a single click cancel control while pushing");
+    assert.equal(rt.button("取消推送").props.disabled || false, false, "push can be cancelled without a confirmation dialog");
     assert.equal(rt.find((n) => n.tag === "input" && String(n.props.placeholder || "").startsWith("D:/path/to/")).props.disabled, true);
     assert.equal(rt.hasText("正在上传文件，请保持面板打开…"), true);
     const pushCall = rt.calls.filter((c) => c.path === "/github-desk/push").at(-1);
     assert.equal(pushCall.method, "POST");
+    assert.ok(pushCall.signal && pushCall.signal.aborted === false, "push request owns an abort signal");
     assert.deepEqual(pushCall.body, { owner: "mymofo", repo: "dsh-github-desk", branch: "release/v1", dir: "C:/tmp/project", message: "test push" });
     resolvePush({ json: { ok: true, files: 2, sha: "abcdef1234567890", url: "https://github.com/mymofo/dsh-github-desk/commit/abcdef1234567890", skipped: [{ path: "big.bin", reason: "超过 100MB 单文件上限，已跳过" }, { path: "docs/manual.pdf", reason: "读取失败" }] } });
-    await rt.waitFor(() => rt.hasText("推送成功：2 个文件，跳过 2 项 · abcdef1"), "push success note");
+    await rt.waitFor(() => rt.hasText("推送成功：2 个文件，未包含 2 项（已主动排除，不算失败） · abcdef1"), "push success note");
     assert.equal(rt.button("推送到 GitHub").props.disabled, false);
     assert.equal(rt.button("重置").props.disabled, false, "reset is available again after push");
-    const details = rt.find((n) => n.tag === "details");
-    assert.ok(rt.textOf(rt.find((n) => n.tag === "summary")).includes("查看跳过明细（2）"));
+    let details = rt.findAll((n) => n.tag === "details");
+    assert.equal(details.length, 1);
+    assert.ok(rt.textOf(details[0].children.find((n) => n.tag === "summary")).includes("查看未包含说明（2）"));
+    assert.ok(!rt.textOf(details[0].children.find((n) => n.tag === "summary")).includes("失败"));
+    assert.ok(rt.textOf(details[0]).includes("不是上传失败"));
     const lis = rt.findAll((n) => n.tag === "li").map((n) => rt.textOf(n));
     assert.ok(lis.some((s) => s.includes("big.bin") && s.includes("超过 100MB 单文件上限，已跳过")));
     assert.ok(lis.some((s) => s.includes("docs/manual.pdf") && s.includes("读取失败")));
@@ -415,14 +420,142 @@ test("仓库分支联动、推送成功/跳过明细、失败明细", async () =
     pushMode = "fail";
     rt.click(rt.button("推送到 GitHub"));
     await rt.waitFor(() => rt.hasText("推送失败：建 tree 失败：bad"), "push failure note");
-    assert.ok(rt.textOf(rt.find((n) => n.tag === "summary")).includes("查看失败明细（2）"));
+    details = rt.findAll((n) => n.tag === "details");
+    assert.equal(details.length, 2, "explicit exclusions and real failures stay separate even on failure");
+    const notIncluded = details.find((n) => rt.textOf(n).includes("查看未包含说明（1）"));
+    const realFailures = details.find((n) => rt.textOf(n).includes("查看失败明细（2）"));
+    assert.ok(notIncluded && notIncluded.props.open !== true, "harmless exclusions remain collapsed");
+    assert.ok(realFailures && realFailures.props.open === true, "real failures are expanded for action");
+    assert.ok(rt.textOf(notIncluded).includes(".env") && !rt.textOf(notIncluded).includes("失败明细"));
     const lis2 = rt.findAll((n) => n.tag === "li").map((n) => rt.textOf(n));
     assert.ok(lis2.some((s) => s.includes("a.txt") && s.includes("读不到文件")));
     assert.ok(lis2.some((s) => s.includes("b.txt") && s.includes("太大")));
     assert.equal(rt.button("推送到 GitHub").props.disabled, false);
+    assert.equal(rt.button("重置").props.disabled, false);
     assert.equal(rt.calls.filter((c) => c.path === "/github-desk/push").length, 2);
     assert.equal(rt.calls.filter((c) => c.path.startsWith("/github-desk/branches?")).length, 1);
   } finally { rt.unmount(); }
+});
+
+test("推送可一键取消，立即恢复操作且旧请求不会污染下一次推送", async () => {
+  let pushCalls = 0;
+  const rt = createClient(async (path) => {
+    if (path === "/github-desk/status") return { json: STATUS_ON };
+    if (path === "/github-desk/repos") return { json: { ok: true, repos: [REPOS[0]] } };
+    if (path.startsWith("/github-desk/branches?")) return { json: { ok: true, defaultBranch: "main", branches: ["main"] } };
+    if (path === "/github-desk/push") {
+      pushCalls++;
+      if (pushCalls === 1) return { hang: true };
+      return { json: { ok: true, files: 1, sha: "1234567890abcdef", url: "https://github.com/mymofo/dsh-github-desk/commit/1234567890abcdef", skipped: [] } };
+    }
+    throw new Error("unexpected fetch " + path);
+  }, { storage: { [AVATAR_CACHE]: JSON.stringify({ login: "mymofo", avatar: "x", avatarData: DATA_AVATAR }) } });
+  try {
+    rt.click(rt.find((n) => n.tag === "button" && n.props["aria-label"] === "打开 GitHub 工作台"));
+    await rt.waitFor(() => rt.findAll((n) => n.props.role === "combobox").some((n) => n.props.disabled === false), "repos ready");
+    rt.click(rt.find((n) => n.props.role === "combobox"));
+    rt.click(rt.findAll((n) => n.props.role === "option").find((n) => rt.textOf(n).includes("mymofo/dsh-github-desk")));
+    await rt.waitFor(() => rt.findAll((n) => n.tag === "option" && n.props.value === "main").length === 1, "branches ready");
+    rt.change(rt.find((n) => n.tag === "input" && n.props["aria-label"] === "本地目录"), "C:/tmp/project");
+    rt.click(rt.button("推送到 GitHub"));
+    await rt.waitFor(() => rt.hasText("正在上传文件，请保持面板打开…"), "first push pending");
+    const first = rt.calls.filter((c) => c.path === "/github-desk/push")[0];
+    assert.equal(rt.findAll((n) => n.props.role === "dialog").length, 1, "cancel adds no confirmation dialog beyond the existing workbench panel");
+    rt.click(rt.button("取消推送"));
+    assert.equal(first.signal.aborted, true, "cancel aborts the actual fetch signal");
+    await rt.waitFor(() => rt.hasText("已取消等待推送"), "cancel acknowledgement");
+    assert.equal(rt.button("推送到 GitHub").props.disabled, false);
+    assert.equal(rt.findAll((n) => n.tag === "button" && rt.textOf(n) === "重置").length, 1);
+    assert.ok(rt.hasText("可能仍在 GitHub 后台继续，先刷新仓库核对结果"), "cancel explains the background possibility");
+    rt.click(rt.button("推送到 GitHub"));
+    await rt.waitFor(() => rt.hasText("推送成功：1 个文件 · 1234567"), "second push success");
+    assert.equal(rt.calls.filter((c) => c.path === "/github-desk/push").length, 2);
+    assert.notEqual(rt.calls.filter((c) => c.path === "/github-desk/push")[1].signal, first.signal);
+  } finally { rt.unmount(); }
+});
+
+test("部分推送按部分完成展示，真实失败展开并可继续重试", async () => {
+  let pushCalls = 0;
+  const rt = createClient(async (path) => {
+    if (path === "/github-desk/status") return { json: STATUS_ON };
+    if (path === "/github-desk/repos") return { json: { ok: true, repos: [REPOS[0]] } };
+    if (path.startsWith("/github-desk/branches?")) return { json: { ok: true, defaultBranch: "main", branches: ["main"] } };
+    if (path === "/github-desk/push") {
+      pushCalls++;
+      if (pushCalls === 1) return { status: 500, json: { ok: false, partial: true, remoteChanged: true, completedFiles: 1, totalFiles: 2, commit: "fedcba9876543210", skipped: [], failed: [{ path: "src/broken.bin", reason: "上传中断：连接被远端重置" }], error: "上传中断：1 个文件未上传，首个是 src/broken.bin。请处理后重试补齐。" } };
+      return { json: { ok: true, files: 1, sha: "abcdef1234567890", url: "https://github.com/mymofo/dsh-github-desk/commit/abcdef1234567890", skipped: [] } };
+    }
+    throw new Error("unexpected fetch " + path);
+  }, { storage: { [AVATAR_CACHE]: JSON.stringify({ login: "mymofo", avatar: "x", avatarData: DATA_AVATAR }) } });
+  try {
+    rt.click(rt.find((n) => n.tag === "button" && n.props["aria-label"] === "打开 GitHub 工作台"));
+    await rt.waitFor(() => rt.findAll((n) => n.props.role === "combobox").some((n) => n.props.disabled === false), "repos ready");
+    rt.click(rt.find((n) => n.props.role === "combobox"));
+    rt.click(rt.findAll((n) => n.props.role === "option").find((n) => rt.textOf(n).includes("mymofo/dsh-github-desk")));
+    await rt.waitFor(() => rt.findAll((n) => n.tag === "option" && n.props.value === "main").length === 1, "branches ready");
+    rt.change(rt.find((n) => n.tag === "input" && n.props["aria-label"] === "本地目录"), "C:/tmp/project");
+    rt.click(rt.button("推送到 GitHub"));
+    await rt.waitFor(() => rt.hasText("部分完成：已上传 1 / 2 个文件 · fedcba9"), "partial completion shown");
+    assert.equal(rt.hasText("推送成功：1 个文件"), false, "partial upload is never announced as full success");
+    assert.equal(rt.findAll((n) => String(n.props.role || "") === "alert" && String(n.props.className || "").includes("error")).length, 1);
+    const details = rt.findAll((n) => n.tag === "details");
+    assert.equal(details.length, 1);
+    assert.equal(details[0].props.open, true, "real failures are expanded");
+    assert.ok(rt.textOf(details[0]).includes("src/broken.bin") && rt.textOf(details[0]).includes("上传中断"));
+    const retry = rt.button("重试未完成部分");
+    assert.equal(retry.props.disabled || false, false);
+    assert.equal(rt.hasText("重试会从远端已有提交继续整理并生成补齐提交，保留已成功的内容"), true);
+    assert.equal(rt.hasText("刷新仓库并核对已完成的内容；再次重试只补齐缺失部分"), true);
+    assert.equal(rt.hasText("点「打开提交」核对已上传内容"), false, "partial error guidance does not point to a commit link that may not exist");
+    rt.click(retry);
+    await rt.waitFor(() => rt.hasText("推送成功：1 个文件 · abcdef1"), "retry completed");
+    assert.equal(pushCalls, 2);
+    assert.equal(rt.findAll((n) => n.tag === "details").length, 0);
+  } finally { rt.unmount(); }
+});
+
+test("凭据有效时推送/重试均为无弹窗单步，错误用内联可操作提示", async () => {
+  let attempts = 0;
+  const rt = createClient(async (path) => {
+    if (path === "/github-desk/status") return { json: STATUS_ON };
+    if (path === "/github-desk/repos") return { json: { ok: true, repos: [REPOS[0]] } };
+    if (path.startsWith("/github-desk/branches?")) return { json: { ok: true, defaultBranch: "main", branches: ["main"] } };
+    if (path === "/github-desk/push") {
+      attempts++;
+      if (attempts === 1) return { status: 500, json: { ok: false, kind: "rate_limit", retryAfter: 60, remoteChanged: false, completedFiles: 0, totalFiles: 1, error: "上传中断：1 个文件未上传，首个是 src/app.js → GitHub 请求被限流（不是 token 失效）。请等待约 1 分钟再试。", failed: [{ path: "src/app.js", reason: "GitHub 请求被限流（不是 token 失效）。请等待约 1 分钟再试。", kind: "rate_limit", retryAfter: 60 }], skipped: [] } };
+      return { json: { ok: true, files: 1, sha: "abcdef1234567890", url: "https://github.com/mymofo/dsh-github-desk/commit/abcdef1234567890", skipped: [] } };
+    }
+    throw new Error("unexpected fetch " + path);
+  }, { storage: { [AVATAR_CACHE]: JSON.stringify({ login: "mymofo", avatar: "x", avatarData: DATA_AVATAR }) } });
+  const oldConfirm = globalThis.confirm;
+  const oldAlert = globalThis.alert;
+  let nativeDialogs = 0;
+  globalThis.confirm = () => { nativeDialogs++; return false; };
+  globalThis.alert = () => { nativeDialogs++; };
+  try {
+    rt.click(rt.find((n) => n.tag === "button" && n.props["aria-label"] === "打开 GitHub 工作台"));
+    await rt.waitFor(() => rt.findAll((n) => n.props.role === "combobox").some((n) => n.props.disabled === false), "repos ready");
+    rt.click(rt.find((n) => n.props.role === "combobox"));
+    rt.click(rt.findAll((n) => n.props.role === "option").find((n) => rt.textOf(n).includes("mymofo/dsh-github-desk")));
+    await rt.waitFor(() => rt.findAll((n) => n.tag === "option" && n.props.value === "main").length === 1, "branches ready");
+    rt.change(rt.find((n) => n.tag === "input" && n.props["aria-label"] === "本地目录"), "C:/tmp/project");
+    rt.click(rt.button("推送到 GitHub"));
+    await rt.waitFor(() => rt.hasText("推送失败：上传中断：1 个文件未上传"), "all-failed attempt is not announced as partial");
+    assert.equal(rt.hasText("部分完成："), false, "an upload failure before any commit is a failure, not partial completion");
+    assert.ok(rt.hasText("GitHub 请求被限流（不是 token 失效）") && rt.hasText("等待错误提示里的窗口重置时间"));
+    assert.equal(rt.findAll((n) => String(n.props.role || "") === "alert" && String(n.props.className || "").includes("error")).length, 1);
+    assert.equal(rt.hasText("查看失败明细（1）"), true, "actionable inline failure list is expanded before retry");
+    rt.click(rt.button("重试推送"));
+    await rt.waitFor(() => rt.hasText("推送成功：1 个文件 · abcdef1"), "retry succeeds");
+    assert.equal(attempts, 2);
+    assert.equal(nativeDialogs, 0, "no blocking window.confirm/window.alert");
+    assert.equal(rt.findAll((n) => n.props.role === "dialog").length, 1, "push and retry add no confirmation or error dialog beyond the existing workbench panel");
+    assert.equal(rt.hasText("查看失败明细（1）"), false, "successful retry clears the old failure note");
+  } finally {
+    globalThis.confirm = oldConfirm;
+    globalThis.alert = oldAlert;
+    rt.unmount();
+  }
 });
 
 test("过期 token 显示警告且不自动拉取仓库", async () => {
@@ -867,8 +1000,8 @@ test("发布助手：手动在前、按项目类型给范围、只把勾选的�
     assert.ok(rt.calls.some((call) => call.path === "/github-desk/market-status?name=dsh-github-desk" && call.method === "GET"), "assistant checks marketplace status by package name");
     assert.ok(rt.hasText("选择 AI 辅助范围"));
     assert.ok(rt.hasText("GitHub 发布") && rt.hasText("npm 发布") && rt.hasText("插件市场上架") && rt.hasText("仅 DSH 插件"));
-    assert.ok(rt.hasText("未收录") && rt.hasText("目录暂未收录"));
-    assert.ok(rt.hasText("先审查，再执行。"));
+    assert.ok(rt.hasText("未收录") && rt.hasText("尚未收录"));
+    assert.ok(rt.hasText("检查通过后直接执行。"));
     let checks = rt.findAll((n) => n.props.type === "checkbox");
     assert.deepEqual(checks.map((n) => n.props.id), ["dsh-gd-scope-github", "dsh-gd-scope-npm", "dsh-gd-scope-market"]);
     assert.ok(checks.every((n) => n.props.checked === false && n.props.disabled === false), "defaults are unchecked and available after preflight");
@@ -894,9 +1027,22 @@ test("发布助手：手动在前、按项目类型给范围、只把勾选的�
     assert.ok(draft.includes("- 包名与版本：dsh-github-desk@0.2.0"));
     assert.ok(draft.includes("- 本次只授权的范围：GitHub 发布、npm 发布"));
     assert.ok(!draft.includes("插件市场上架"), "unchecked scope must not leak into the delegated prompt");
-    assert.ok(draft.includes("只读检查") && draft.includes("不要执行任何会改变远端仓库、npm registry 或插件市场的动作"));
-    assert.ok(draft.includes("npm 正式发布前必须再次取得我的明确确认"));
-    assert.ok(draft.includes("通用引导要求") && draft.includes("一次只推进一个需要我确认的节点"));
+    assert.ok(draft.includes("就是授权你在这些范围内直接完成发布"));
+    assert.ok(draft.includes("检查通过时，直接、连续地完成"));
+    assert.ok(draft.includes("不要重复索要令牌、重复登录、弹确认框"));
+    assert.ok(draft.includes("只有遇到真实阻碍"));
+    assert.ok(!draft.includes("在我明确确认之前，不要执行"));
+    assert.ok(draft.includes("把勾选的发布范围视为授权"));
+    assert.ok(draft.includes("不要再次停下来问“可以提交吗/可以推送吗”"));
+    assert.ok(draft.includes("我把 npm 发布勾选并交给你，就是授权你"));
+    assert.ok(draft.includes("不要再次让我回复“确认发布”"));
+    assert.ok(draft.includes("只有 npm 要求 2FA/OTP"));
+    assert.ok(!draft.includes("npm 正式发布前必须再次取得我的明确确认"));
+    assert.ok(draft.includes("通用引导要求") && draft.includes("接下来我自动做什么"));
+    assert.ok(draft.includes("不要把“是否继续”反复抛回给我"));
+    assert.ok(draft.includes("只有真正需要我本人动手或决定时才在结尾给出唯一下一步"));
+    assert.ok(draft.includes("绝不使用 force") && draft.includes("不等于允许泄露令牌、提交敏感文件、强推"));
+    assert.ok(draft.includes("疑似敏感文件立刻暂停") && draft.includes("绝不把密钥写进仓库"));
     assert.ok(draft.includes("npm 发布（新用户逐项引导）"));
     assert.ok(draft.includes("npm 登录/令牌状态") && draft.includes("查看") === false);
     assert.ok(draft.includes("没有 npm 账号或登录/令牌不可用"));
@@ -911,7 +1057,7 @@ test("发布助手：手动在前、按项目类型给范围、只把勾选的�
     assert.ok(!draft.includes("插件市场上架（新用户逐项引导"), "unchecked market onboarding must be absent");
     assert.ok(!draft.includes("插件市场上架只代表准备资料"), "unchecked market caveat is not included");
     assert.ok(rt.hasText("已交给当前会话"));
-    assert.ok(rt.hasText("不会自动发布"));
+    assert.ok(rt.hasText("无需额外确认"));
     assert.ok(rt.calls.every((call) => call.method === "GET"), "M0 never calls push/token/release endpoints");
     assert.equal(rt.calls.some((call) => call.path === "/github-desk/push"), false);
 
@@ -964,8 +1110,8 @@ test("发布助手：市场已收录的 DSH 插件锁定上架选项，不把更
     rt.click(rt.findAll((n) => n.props.role === "option").find((n) => rt.textOf(n).includes("mymofo/dsh-github-desk")));
     await rt.waitFor(() => rt.hasText("可选已有分支"), "repository selected for delegated release");
     rt.click(rt.findAll((n) => n.props.role === "tab")[1]);
-    await rt.waitFor(() => rt.hasText("已上架") && rt.hasText("无需再次申请上架"), "listed state rendered");
-    assert.ok(rt.hasText("已上架插件不会重复申请上架"));
+    await rt.waitFor(() => rt.hasText("已上架") && rt.hasText("无需重复申请"), "listed state rendered");
+    assert.ok(rt.hasText("已上架插件不再重复提交"));
     let checks = rt.findAll((n) => n.props.type === "checkbox");
     assert.deepEqual(checks.map((n) => n.props.disabled), [false, false, true]);
     assert.deepEqual(checks.map((n) => n.props.checked), [false, false, false]);
@@ -1039,25 +1185,28 @@ test("发布助手：市场状态未知时暂停勾选并可重试，只有确�
     assert.ok(draft.includes("- 本次只授权的范围：GitHub 发布、插件市场上架"));
     assert.ok(draft.includes("必须先查最新的插件市场目录"));
     assert.ok(draft.includes("不得按“新插件申请上架”流程重走一遍"));
-    assert.ok(draft.includes("只有确认尚未收录、且我再次明确确认后"));
-    assert.ok(draft.includes("若无法确认是否已收录，不要假设未上架、不要提交市场申请"));
+    assert.ok(draft.includes("确认尚未收录后，勾选“插件市场上架”就是授权你"));
+    assert.ok(draft.includes("不要再问我“现在申请吗/确认提交吗”"));
+    assert.ok(draft.includes("无法确认是否已收录时，不要假设未上架、不要提交申请"));
     assert.ok(draft.includes("插件市场上架（新用户逐项引导"));
     assert.ok(draft.includes("可选申请") && draft.includes("不代表提交就能收录"));
     assert.ok(draft.includes("即使目录中的版本暂时落后"));
-    assert.ok(draft.includes("什么是插件市场 PR、fork、分支、CI 和人工审核"));
+    assert.ok(draft.includes("先用平实语言说明插件市场 PR、fork、分支、CI 和人工审核的用途"));
     assert.ok(draft.includes("dsh.bundle") && draft.includes("只有 dsh.client 不能作为可安装插件上架"));
     assert.ok(draft.includes("公开且创建已满 1 天") && draft.includes("dsh-plugin topic"));
     assert.ok(draft.includes("npm 并不影响市场是否收录"));
     assert.ok(draft.includes("data/plugins/<owner>__<repo>.yml"));
     assert.ok(draft.includes("一个 PR 最多 3 条") && draft.includes("screenshots.json"));
-    assert.ok(draft.includes("必须等我明确确认后才可以用我的 GitHub 身份 fork、建分支、提交或开 PR"));
-    assert.ok(draft.includes("密码、OTP、token 由我本人输入，不发到对话里"));
+    assert.ok(draft.includes("说明后直接以我的 GitHub 身份在授权范围内 fork、建分支、提交并开 PR"));
+    assert.ok(draft.includes("不要再次停下来等我回复“确认”"));
+    assert.ok(!draft.includes("必须等我明确确认后才可以用我的 GitHub 身份"));
+    assert.ok(draft.includes("密码、OTP、令牌由我本人输入，不发到对话里"));
     assert.ok(draft.includes("PR 打开不等于上架成功") && draft.includes("held: author"));
     assert.ok(draft.includes("不能保证过审或给出确定上线时间"));
     // 即使先前在 absent 时勾选过市场，刷新后变成 listed 也必须立刻移出已选范围。
     rt.click(rt.findAll((n) => n.props.role === "tab")[0]);
     rt.click(rt.findAll((n) => n.props.role === "tab")[1]);
-    await rt.waitFor(() => marketCalls === 3 && rt.hasText("无需再次申请上架") && rt.findAll((n) => n.props.type === "checkbox")[2].props.disabled === true, "recheck detects listed plugin");
+    await rt.waitFor(() => marketCalls === 3 && rt.hasText("无需重复申请") && rt.findAll((n) => n.props.type === "checkbox")[2].props.disabled === true, "recheck detects listed plugin");
     assert.equal(marketCalls, 3);
     checks = rt.findAll((n) => n.props.type === "checkbox");
     assert.deepEqual(checks.map((n) => n.props.checked), [true, false, false], "marketplace selection is revoked once listed");
@@ -1302,7 +1451,7 @@ test("关闭工作台后保留仓库、目录、页签与勾选，重开不重�
     rt.change(dirInput(), pluginDir);
     rt.change(messageInput(), "release 0.2.0");
     rt.click(rt.findAll((n) => n.props.role === "tab")[1]);
-    await rt.waitFor(() => rt.findAll((n) => n.props.type === "checkbox").length === 3 && rt.findAll((n) => n.props.type === "checkbox").every((n) => n.props.disabled === false) && rt.hasText("目录暂未收录"), "assistant inspection and marketplace lookup complete");
+    await rt.waitFor(() => rt.findAll((n) => n.props.type === "checkbox").length === 3 && rt.findAll((n) => n.props.type === "checkbox").every((n) => n.props.disabled === false) && rt.hasText("尚未收录"), "assistant inspection and marketplace lookup complete");
     for (let i = 0; i < 3; i++) {
       rt.findAll((n) => n.props.type === "checkbox")[i].props.onChange({ target: { checked: true } });
       rt.flush();

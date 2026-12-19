@@ -27,22 +27,86 @@ window.__ModuleLoader__.load({
       return String(error.message || error)
     }
 
+    // 只保留“实际发生了什么 + 可执行的下一步”，不在结果区堆叠长篇教程。
+    var PUSH_GUIDANCE = {
+      auth: '下一步：点「更换 token」重新登录；新建 Fine-grained token，给目标仓库 Contents: Read and write，再重试。',
+      permission: '下一步：编辑当前 Fine-grained token，给目标仓库 Contents: Read and write，保存后重试。',
+      not_found: '下一步：核对仓库名与写入权限；私有仓库需给当前 token 对应仓库的访问权限，再重试。',
+      rate_limit: '下一步：等待错误提示里的窗口重置时间，再重试，不要连续点击。',
+      branch_conflict: '下一步：点「刷新」核对分支；需要保留当前分支时，改填一个新分支名再重试。',
+      server: '下一步：等待 1–2 分钟后重试；持续失败可在 githubstatus.com 查看服务状态。',
+      network: '下一步：检查网络或代理设置，确认本机可以访问 api.github.com 后重试。',
+      timeout: '下一步：检查网络或代理设置，确认本机可以访问 api.github.com 后重试。',
+      response_too_large: 'GitHub 返回异常的大量内容，已中止读取。请刷新仓库确认现状，必要时换较小的仓库或分支重试。',
+    }
+    function pushGuidance(data, fallback) {
+      var info = data && typeof data === 'object' ? data : {}
+      if (info.uncertain === true) return '下一步：先点「刷新」核对远端；若已有首个文件，重试会补齐其余文件，不会重复创建仓库。'
+      if (info.partial === true) return '下一步：刷新仓库并核对已完成的内容；再次重试只补齐缺失部分，不重置登录、仓库或目录。'
+      return PUSH_GUIDANCE[info.kind || fallback || ''] || '下一步：根据上方错误与失败明细处理后重试。需要协助时，可将提示和明细发给 AI 助手。'
+    }
+
+    // ---- 推送结果归一化：成功 / 取消 / 超时 / 部分完成 / 失败都在这里收口 ----
+    function pushOutcomeNote(error, result, retry) {
+      var data = (error && error.data && typeof error.data === 'object' ? error.data : result) || {}
+      var failed = Array.isArray(data.failed) ? data.failed : null
+      var skipped = Array.isArray(data.skipped) ? data.skipped : null
+      var done = Number.isFinite(Number(data.completedFiles)) ? Number(data.completedFiles) : (error ? 0 : Number(data.files || 0))
+      var total = Number.isFinite(Number(data.totalFiles)) ? Number(data.totalFiles) : done + (failed ? failed.length : 0)
+      var shortSha = String(data.sha || data.commit || '').slice(0, 7)
+      var progress = done + ' / ' + total + ' 个文件' + (shortSha ? ' · ' + shortSha : '')
+      var partial = function (text, retryNote, withUrl) {
+        return {
+          kind: 'error', text: text, url: withUrl ? data.url : undefined, failed: failed, details: skipped,
+          hint: pushGuidance(data, 'partial'), onRetry: retry, retryLabel: '重试未完成部分', retryNote: retryNote,
+        }
+      }
+      if (!error) {
+        if (data.partial === true) return partial('部分完成：已上传 ' + progress + '。' + (data.error || '远端只收到了一部分内容，尚未全部完成。'), '重试会核对远端已有内容并生成补齐提交，不重置登录、仓库或目录。', true)
+        return { kind: 'ok', text: '推送成功：' + data.files + ' 个文件' + (skipped && skipped.length ? '，未包含 ' + skipped.length + ' 项（已主动排除，不算失败）' : '') + ' · ' + shortSha, url: data.url, details: skipped }
+      }
+      if (error.canceled || error.name === 'AbortError' || data.canceled === true) {
+        if (data.partial === true && done > 0) return partial('部分完成：远端已更新 ' + progress + '，后续上传已取消。' + (data.error || ''), '重试会从远端已有提交继续补齐，保留已成功的内容。', false)
+        if (data.uncertain === true) return { kind: 'error', text: messageOf(error), failed: failed, details: skipped, hint: pushGuidance(data), onRetry: retry, retryLabel: '已刷新，重试推送', retryNote: '重试前先刷新仓库核对远端状态。' }
+        if (data.canceled === true) return { kind: 'info', text: data.error || '已取消推送，远端分支没有改动。', failed: failed, details: skipped, hint: data.remoteChanged === false ? '可以重新点「推送到 GitHub」。' : '', onRetry: retry, retryLabel: '重新推送', retryNote: '仅重试本次推送，登录状态与仓库选择保持不变。' }
+        return { kind: 'info', text: '已取消等待推送。可能仍在 GitHub 后台继续，先刷新仓库核对结果，不要立刻连续重试。', failed: failed, details: skipped }
+      }
+      if (error.code === 'ETIMEDOUT') return { kind: 'error', text: '推送超时（15 分钟）：已停止等待，远端结果尚未确认。', failed: failed, details: skipped, hint: '下一步：点「刷新」核对远端是否已有新提交；确认没有变化后再重试，避免重复推送。', onRetry: retry, retryLabel: '已确认，重试推送', retryNote: '仅重试当前推送，登录状态与仓库选择保持不变。' }
+      if (data.partial === true && done > 0 && data.remoteChanged === true) return partial('部分完成：已上传 ' + progress + '。' + messageOf(error), '重试会从远端已有提交继续整理并生成补齐提交，保留已成功的内容。', true)
+      return { kind: 'error', text: '推送失败：' + messageOf(error), failed: failed, details: skipped, hint: pushGuidance(data), onRetry: retry, retryLabel: '重试推送', retryNote: '仅重试本次推送，不重置登录、仓库或目录。' }
+    }
+
     // ---- 统一 API 封装：超时、非 JSON 响应、断网友好提示 ----
     function api(path, options) {
       var opts = options || {}
+      if (opts.signal && opts.signal.aborted) {
+        var already = new Error('已取消操作')
+        already.name = 'AbortError'
+        already.canceled = true
+        return Promise.reject(already)
+      }
       var init = { method: opts.method || 'GET', headers: {} }
       if (opts.body !== undefined) {
         init.headers['content-type'] = 'application/json'
         init.body = JSON.stringify(opts.body)
       }
       var timer = null
+      var canceled = false
+      function onExternalAbort() { canceled = true; if (controller) controller.abort() }
+      var controller = null
       if (typeof AbortController === 'function') {
-        var controller = new AbortController()
+        controller = new AbortController()
         init.signal = controller.signal
+        if (opts.signal) {
+          opts.signal.addEventListener('abort', onExternalAbort, { once: true })
+        }
         var timeout = opts.timeoutMs === undefined ? 20000 : opts.timeoutMs
         if (timeout > 0) timer = setTimeout(function () { controller.abort() }, timeout)
       }
-      function done() { if (timer !== null) { clearTimeout(timer); timer = null } }
+      function done() {
+        if (timer !== null) { clearTimeout(timer); timer = null }
+        if (opts.signal && controller) opts.signal.removeEventListener('abort', onExternalAbort)
+      }
       return fetch(path, init).then(function (res) {
         return res.text().then(function (text) {
           var data = null
@@ -56,7 +120,17 @@ window.__ModuleLoader__.load({
         return data
       }, function (error) {
         done()
-        if (error && error.name === 'AbortError') throw new Error('请求超时，请检查网络后重试')
+        if (canceled || (opts.signal && opts.signal.aborted)) {
+          var stopped = new Error('已取消操作')
+          stopped.name = 'AbortError'
+          stopped.canceled = true
+          throw stopped
+        }
+        if (error && error.name === 'AbortError') {
+          var timedOut = new Error('请求超时，请检查网络后重试')
+          timedOut.code = 'ETIMEDOUT'
+          throw timedOut
+        }
         var raw = messageOf(error)
         if (error && error.data !== undefined) throw error
         if (raw === 'Failed to fetch' || raw === 'Load failed' || raw.indexOf('NetworkError') === 0 || raw.indexOf('network error') >= 0) {
@@ -157,24 +231,18 @@ window.__ModuleLoader__.load({
     })()
 
     function useDeskOpen() {
-      var pair = React.useState(deskStore.open)
-      var open = pair[0]
-      var setOpen = pair[1]
+      var [open, setOpen] = React.useState(deskStore.open)
       React.useEffect(function () { return deskStore.subscribe(function () { setOpen(deskStore.open) }) }, [])
       return open
     }
     function useDeskAvatar() {
-      var pair = React.useState(deskStore.avatar)
-      var avatar = pair[0]
-      var setAvatar = pair[1]
+      var [avatar, setAvatar] = React.useState(deskStore.avatar)
       React.useEffect(function () { return deskStore.subscribe(function () { setAvatar(deskStore.avatar) }) }, [])
       return avatar
     }
     function useDeskRevision() {
-      var pair = React.useState(deskStore.revision)
-      var setRevision = pair[1]
+      var [, setRevision] = React.useState(deskStore.revision)
       React.useEffect(function () { return deskStore.subscribe(function () { setRevision(deskStore.revision) }) }, [])
-      return pair[0]
     }
 
     var panelStyle = {
@@ -199,9 +267,16 @@ window.__ModuleLoader__.load({
     function NoteView(props) {
       var note = props.note
       if (!note) return null
-      var details = Array.isArray(note.details) ? note.details.filter(function (x) { return x && x.path }) : []
+      var skipped = Array.isArray(note.details) ? note.details.filter(function (x) { return x && x.path }) : []
       var failed = Array.isArray(note.failed) ? note.failed.filter(function (x) { return x && x.path }) : []
-      var all = details.length ? details : failed
+      function detailList(list) {
+        return [
+          h('ul', { key: 'list' }, list.slice(0, 30).map(function (item, i) {
+            return h('li', { key: i }, h('span', { style: { opacity: 0.85 } }, item.path), item.reason ? ' — ' + item.reason : '')
+          })),
+          list.length > 30 ? h('div', { key: 'more', className: 'dsh-gd-muted', style: { marginTop: 4 } }, '仅列出前 30 项，共 ' + list.length + ' 项') : null,
+        ]
+      }
       return h('div', {
         className: 'dsh-gd-note ' + (note.kind || 'info'),
         style: { marginTop: 10 },
@@ -211,12 +286,22 @@ window.__ModuleLoader__.load({
           note.text,
           note.url ? h('a', { href: note.url, target: '_blank', rel: 'noreferrer', className: 'dsh-gd-link', style: { marginLeft: 8 } }, '打开提交 ↗') : null,
         ),
-        all.length > 0 ? h('details', { className: 'dsh-gd-details' },
-          h('summary', null, (note.kind === 'ok' ? '查看跳过明细（' : '查看失败明细（') + all.length + '）'),
-          h('ul', null, all.slice(0, 30).map(function (item, i) {
-            return h('li', { key: i }, h('span', { style: { opacity: 0.85 } }, item.path), item.reason ? ' — ' + item.reason : '')
-          })),
-          all.length > 30 ? h('div', { className: 'dsh-gd-muted', style: { marginTop: 4 } }, '仅列出前 30 项，共 ' + all.length + ' 项') : null,
+        typeof note.hint === 'string' && note.hint !== '' ? h('div', { key: 'hint', className: 'dsh-gd-note-hint', style: { marginTop: 5 } }, note.hint) : null,
+        skipped.length > 0 ? h('details', { key: 'not-included', className: 'dsh-gd-details' },
+          h('summary', null, '查看未包含说明（' + skipped.length + '）'),
+          h('div', { className: 'dsh-gd-muted', style: { margin: '3px 0' } }, '这些是发布前主动排除或未读取的内容，不是上传失败。'),
+          detailList(skipped),
+        ) : null,
+        failed.length > 0 ? h('details', { key: 'failed', className: 'dsh-gd-details', open: note.kind === 'error' },
+          h('summary', null, '查看失败明细（' + failed.length + '）'),
+          detailList(failed),
+        ) : null,
+        typeof note.onRetry === 'function' ? h('div', { key: 'actions', style: { marginTop: 7, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+          h('button', {
+            type: 'button', className: 'dsh-gd-btn ghost dsh-gd-retry', disabled: Boolean(props.locked), onClick: note.onRetry,
+            style: { fontWeight: 600 },
+          }, note.retryLabel || '重试推送'),
+          h('span', { className: 'dsh-gd-muted' }, note.retryNote || '只重试当前这次推送，不会重置登录状态或仓库选择。')
         ) : null,
       )
     }
@@ -230,6 +315,7 @@ window.__ModuleLoader__.load({
     ]
     var ASSIST_EMPTY_SCOPES = { github: false, npm: false, market: false }
     var ASSIST_KIND_LABEL = { 'dsh-plugin': 'DSH 插件', 'npm-package': 'npm 包', repo: 'Git 仓库' }
+    var PUSH_TIMEOUT_MS = 15 * 60 * 1000
     var ASSIST_CSS = [
       '.dsh-gd-tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;margin:2px 0 12px;border-radius:10px;background:light-dark(#f1f2f6,#17191d);border:1px solid light-dark(rgba(0,0,0,.06),rgba(255,255,255,.07))}',
       '.dsh-gd-tab{height:34px;border:0;border-radius:7px;background:transparent;color:inherit;font:inherit;font-size:12.5px;font-weight:600;display:flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;opacity:.68;transition:opacity .15s,background .15s}',
@@ -339,7 +425,7 @@ window.__ModuleLoader__.load({
       var versionText = cleanDelegationText(payload.version, 128)
       var lines = [
         '【GitHub 工作台 · 发布助手委托】',
-        '请担任本次发布的引导助手：先在当前会话里做只读检查，用通俗中文向我说明现状、风险、拟执行的步骤和需要我确认或手工操作的事项；在我明确确认之前，不要执行任何会改变远端仓库、npm registry 或插件市场的动作。',
+        '请担任本次发布的执行助手：我把勾选的发布范围交给你，就是授权你在这些范围内直接完成发布。先在当前会话里做只读检查；凭据已经配置正确且检查通过时，直接、连续地完成能自动处理的步骤，不要重复索要令牌、重复登录、弹确认框或问“是否继续”。先简要说明现状和准备执行的操作，然后直接执行；只有遇到真实阻碍（凭据缺失或失效、权限不足、疑似敏感文件、版本或分支冲突、上架条件不满足、范围外风险）才停下来，用简洁、专业的中文说明问题、需要我本人完成的操作，以及完成后的预期结果。',
         '',
         '- 项目目录：' + dirText,
         '- GitHub 仓库：' + repoText,
@@ -348,32 +434,43 @@ window.__ModuleLoader__.load({
       ]
       if (nameText !== '') lines.push('- 包名与版本：' + nameText + (versionText !== '' ? '@' + versionText : '（未识别版本）'))
       lines.push('- 本次只授权的范围：' + labels.join('、'))
-      lines.push('', '边界约束：只处理上面列出的范围，不要顺手扩展到未勾选的事项。')
+      lines.push('', '边界约束：只在上面授权的范围内直接行动，不顺手扩展到未勾选的事项。直接发布不等于允许泄露令牌、提交敏感文件、强推、改写历史、越权或绕过审核；遇到这些情况必须停下来向我解释。')
       lines.push(
         '',
-        '通用引导要求：',
-        '1. 先说清楚“现在有什么、还缺什么、下一步由谁做”，一次只推进一个需要我确认的节点；不要因为我点了 AI 辅助就当作已经授权发布。',
-        '2. 对首次使用的用户不要假设我懂命令、2FA、PAT 或 PR：先解释每一步的目的，再给可照做的操作；失败时说明可能原因和最小修复办法，不要盲目重试或绕过权限，也不要在我确认前声称成功。',
-        '3. 凡是需要登录、密码、OTP、访问令牌或组织授权的操作，都由我本人在浏览器或本机终端完成；不要让我把密码、OTP、token 发到对话里，也不要写入项目文件、提交、日志或命令参数。'
+        '通用引导要求（请把下面要求落实到每一轮回复，而不是只复述这份委托）：',
+        '1. 对话结构：第一轮先用一句话概述目标（发布什么、从哪里到哪里），再列出现状（已具备的条件、缺失项、潜在问题）和简短执行步骤。之后每轮按“当前进度 → 已完成事项 → 接下来我自动做什么（或本轮需要你完成的一项操作）→ 预期结果”回复。已经满足条件且在授权范围内的步骤直接做，不要把“是否继续”反复抛回给我，也不要省略结果说明。',
+        '2. 面向首次使用的用户，不默认对方熟悉命令行、2FA、PAT 或 PR。首次出现仓库、分支、提交、推送、令牌、发布、Release、CI、PR 等术语时，用一句平实的话说明含义与必要性；再说明这一步的目的、操作位置、需要点击的按钮或复制的命令、成功时的界面现象。命令必须放在单独的代码块里，并标明在哪个目录的本机终端执行，不要只说“配置一下环境”或“运行相关命令”。',
+        '3. 只有真正需要我本人动手或决定时才在结尾给出唯一下一步，用“你现在只需要：……”开头，写清操作位置、需要点击的按钮或复制的命令、成功时应看到什么，以及完成后如何反馈（例如“把刚才那行输出发给我，注意遮住令牌”）；如果全程无需我操作，直接汇报已完成的动作和证据，不要硬加一步。如果我报告失败，先复述错误信息，用平实语言说明原因并给出最小修复方案；同一步失败一次后可换一种具体办法，连续失败或权限不明就停下来向我说明。得到授权后属于范围内的普通失败可以安全重试一次，但不要盲目循环、绕过权限、重复发布或让我反复粘贴同类命令，也不要在证据不足时声称成功。',
+        '4. 凡是需要登录、密码、OTP、访问令牌或组织授权的操作，都由我本人在浏览器或本机终端完成；不要让我把密码、OTP、token 发到对话里，也不要写入项目文件、提交、日志或命令参数。如果我贴出的截图或日志含密钥，提醒我先打码或立即撤销重发。'
+      )
+      if (scopes.indexOf('github') >= 0) lines.push(
+        '',
+        'GitHub 发布（新用户逐项引导：目标是把我确认的本地改动安全送到指定仓库和分支，不是覆盖不相关的历史）：',
+        '1. 先只读检查：确认本地目录、项目类型和版本、目标仓库与分支，以及我勾选的范围。若目录是 Git 仓库，检查当前分支、远端地址、未提交的改动和未跟踪文件；若还不是 Git 仓库或仓库为空，直接说明“首次上传将新建仓库内容”，不要假定已有提交。列出你准备包含和排除的文件，特别检查 .env、密钥、令牌、密码文件、个人隐私、超大文件或构建产物；发现疑似敏感文件立刻暂停，告诉我具体文件名、为什么要先移走或加入忽略规则，并等我决定，绝不把密钥写进仓库。',
+        '2. 先给一份“这次会发生什么”的超短清单：目标仓库/分支、预计上传哪些改动、不会删除什么、是否只更新普通文件还是还要创建版本发布。如果没有任何可上传的改动，直接说明并停止，不要编造提交或为了有内容而改文件。若目标分支已存在，提醒我远端更新可能被拒绝或覆盖，必须先核对差异；绝不默认强推、改历史、删远端文件或覆盖别人的提交。',
+        '3. 如果我已经在插件里正确录入 GitHub 令牌（界面显示已连接，例如 @mymofo），不要让我重新制作令牌、重复登录、再次确认或点击额外弹窗；直接带我走最省事的路径：回到「GitHub 工作台 → 手动推送」，仓库、本地目录、分支已经填好时提交说明可以留空用默认值，只需点一次「推送到 GitHub」。告诉我上传时按钮会变成“推送中…”，旁边可以取消，通常等几秒到几分钟，不要连点或另开第二个推送工具。若由你直接执行且工具可用，同样在只读检查通过后直接完成，不要反复询问是否继续。若我还没录入令牌，才指导我到 GitHub 官网创建最小权限的 fine-grained PAT（目标仓库 Contents: Read and write）或权限足够的 classic PAT，并只在本机插件的令牌输入框里填写，不把令牌发到对话里。',
+        '4. 如果我选择让你用命令行完成，且 GitHub 凭据已配置、检查通过：把勾选的发布范围视为授权，可以直接执行普通的 git add、git commit 和 git push，不要再次停下来问“可以提交吗/可以推送吗”。动手前用一句话说明将暂存哪些文件、提交说明和目标分支，然后直接做完并汇报结果。只暂存明确属于本次的文件，逐条列出你实际执行的命令并说明作用；推送用普通 git push -u origin <分支>。绝不使用 force、--mirror，不擅自 rebase、重置、改写或删除历史，不覆盖别人的提交，也不要把令牌拼进 URL 或命令行参数。遇到超出范围或不可逆风险仍按边界约束暂停。',
+        '5. 准确判断结果，并用清晰、可操作的语言说明下一步：手动推送显示成功时，告诉我提交短哈希和“打开提交”链接；列表写“未包含”或“已主动排除”只是没有上传这些文件，不等于全部失败，说明是否需要处理其中重要文件。“部分完成”表示已有文件到达远端，告诉我完成了几个，并按回执列明失败文件、原因和重试是否会重复。已取消且显示“远端未改动”时说明没有提交落到分支；若已提交了部分文件则保留这些成果，不要说全部失败。“仍待确认”或连接中断时明确说结果未知，先只读刷新仓库或重新检查，不要立即重复推送。401 通常是 GitHub 令牌失效或格式不对，403 要区分限流与权限不足：限流说明稍后重试并给恢复时间，权限不足才指导检查 Contents 写权限；404 说明可能仓库名不对或令牌看不到该仓库；409 指空仓库状态冲突可重试，422 指分支已变化或引用冲突，先比较并整合远端改动，绝不强推。',
+        '6. 普通推送到 GitHub 不等于必须创建 Release；若我明确要求创建版本发布（Release），或授权范围明确包含它，检查通过后直接按已经确定的版本号、标题、中文更新说明和标签完成，不再重复问是否继续，但要先简要说明将公开的内容。若只是你顺带建议而尚未取得这项授权，才解释 Release 是给用户看的版本页并询问是否加入范围。已有的标签或 Release 不要覆盖、删除或移动；创建后给我可点击的 Release 链接并只读核对。'
       )
       if (scopes.indexOf('npm') >= 0) lines.push(
         '',
         'npm 发布（新用户逐项引导）：',
-        '1. 先只读检查 npm 登录/令牌状态、当前 registry、目标包名是否可用、是否已有发布权限以及目标版本是否已存在。检查失败或未登录时先停下告诉我，不要凭猜测尝试发布。',
+        '1. 先只读检查 npm 登录/令牌状态、当前 registry、目标包名是否可用、是否已有发布权限以及目标版本是否已存在。npm 用户令牌已经在本机正确录入且检查通过时直接继续，不要重复索要令牌、重复登录或再次确认；检查失败或未登录时先停下告诉我，不要凭猜测尝试发布。',
         '2. 如果我没有 npm 账号或登录/令牌不可用：请先停下，按我的情况给出官方入口和分步指引——到 npm 官网注册并验证邮箱、开启 2FA；在本机终端用交互式 npm login 完成浏览器/OTP 验证；或到 npm 官网创建最小权限的 granular access token 后由我在本机配置。OTP 只在本机终端或官网输入；完成后再让我告诉你，并做只读复核。',
         '3. 如果要用 scoped 包名（@scope/name）而没有该组织的发布权限，说明需要什么权限，让我联系组织管理员或改用我有权限的包名；不要擅自改包名、scope、private 字段或版本号。',
         '4. npm 同一版本不可覆盖：若目标版本已存在，立即停下并说明，不要自行升版本、重复发布或更换 registry。首次发布的新包以 registry 中实际的 dist-tags 和可访问的 tarball 为准；同步延迟时报告“待确认”，不要宣称成功或反复重发。',
-        '5. 正式发布前必须再次展示包名、版本、将包含的文件/dry-run 摘要和要执行的命令，取得我的明确确认后再发布；npm 正式发布前必须再次取得我的明确确认。发布后核对 registry 版本、tarball 和 npm 页面；包括 2FA/OTP、首次发布和组织权限在内的登录授权始终由我本人完成。'
+        '5. 我把 npm 发布勾选并交给你，就是授权你在登录凭据已正确配置、只读检查通过且版本不存在时直接正式发布。开始前用简短中文告诉我包名、版本、将包含的文件/dry-run 摘要和实际命令，然后直接执行，不要再次让我回复“确认发布”，也不要反复弹确认或把同一问题拆成多轮询问。只有 npm 要求 2FA/OTP、首次发布浏览器验证、组织审批或权限不足时才停下来，给出具体入口、操作步骤和成功标志；这些登录授权始终由我本人在浏览器或本机终端完成，OTP 和令牌不发到对话里。发布后主动核对 registry 版本、tarball 和 npm 页面，明确汇报已发布或仍待确认。'
       )
       if (scopes.indexOf('market') >= 0) {
         lines.push(
           '',
           '插件市场上架（新用户逐项引导：从了解规则到提交后跟踪都要讲清楚；它是可选申请，由维护者人工审核，不代表提交就能收录）：',
-          '1. 执行任何市场相关操作前，必须先查最新的插件市场目录（同时核对 npm 包名、插件显示名和仓库地址，注意目录和 npm 同步可能有延迟）：如果该插件已经上架，即使目录中的版本暂时落后，也不得按“新插件申请上架”流程重走一遍、重复提交 PR 或让维护者重复审核更新包；应告诉我已上架并继续按已授权范围发布验证。已上架后的新版本、README 和截图更新走自动同步，无需再次申请。只有确认尚未收录、且我再次明确确认后，才可按插件市场新投稿流程准备申请。若目录查询失败、超时或字段不全，则无法确认是否已收录。若无法确认是否已收录，不要假设未上架、不要提交市场申请，向我说明待确认并让我决定是否重新核对。',
-          '2. 对确认未收录的新插件，先用通俗的话解释什么是插件市场 PR、fork、分支、CI 和人工审核，并带我对照当时最新的贡献指南逐项自查；不要直接投递一个不满足条件的仓库。至少要核对：这是真实可用的 DSH 插件而非占位或纯 README；package.json 正确声明 dsh.bundle 与对应插件的 cordis.patch.yml（只有 dsh.client 不能作为可安装插件上架）；仓库公开且创建已满 1 天、仍在维护；仓库已添加 dsh-plugin topic；有本项目 GitHub 仓库的 fork/PR 权限；如需用 npm 包展示版本/下载量，包要实际可安装且 repository 字段指回本仓库（npm 并不影响市场是否收录，未发 npm 时说明源码安装或 Release 预构建 tarball 等可选方案）。任何条件不满足，都要具体说清缺什么、怎么补；尤其仓库未满 1 天时告诉我现在不能投，满足后再继续，不要开无效 PR。',
+          '1. 执行任何市场相关操作前，必须先查最新的插件市场目录（同时核对 npm 包名、插件显示名和仓库地址，注意目录和 npm 同步可能有延迟）：如果该插件已经上架，即使目录中的版本暂时落后，也不得按“新插件申请上架”流程重走一遍、重复提交 PR 或让维护者重复审核更新包；应告诉我已上架并继续按已授权范围发布验证。已上架后的新版本、README 和截图更新走自动同步，无需再次申请。确认尚未收录后，勾选“插件市场上架”就是授权你按最新规则直接准备并提交申请，不要再问我“现在申请吗/确认提交吗”。若目录查询失败、超时或字段不全，无法确认是否已收录时，不要假设未上架、不要提交申请，向我说明待确认并给重新核对或稍后重试的具体办法。',
+          '2. 对确认未收录的新插件，先用平实语言说明插件市场 PR、fork、分支、CI 和人工审核的用途，再带我对照当时最新的贡献指南逐项自查；不要直接投递一个不满足条件的仓库。至少要核对：这是真实可用的 DSH 插件而非占位或纯 README；package.json 正确声明 dsh.bundle 与对应插件的 cordis.patch.yml（只有 dsh.client 不能作为可安装插件上架）；仓库公开且创建已满 1 天、仍在维护；仓库已添加 dsh-plugin topic；有本项目 GitHub 仓库的 fork/PR 权限；如需用 npm 包展示版本/下载量，包要实际可安装且 repository 字段指回本仓库（npm 并不影响市场是否收录，未发 npm 时说明源码安装或 Release 预构建 tarball 等可选方案）。任何条件不满足，都要具体说清缺什么、怎么补；尤其仓库未满 1 天时告诉我现在不能投，满足后再继续，不要开无效 PR。',
           '3. 资料要按当时最新贡献指南准备：通常只需在插件市场仓库新增 data/plugins/<owner>__<repo>.yml（monorepo 子包用对应的 <owner>__<repo>--<子目录>.yml 或指南要求的 slug），写准确的 url、name（通常是 owner/repo，monorepo 为 owner/repo#子包名）、最贴近的 category、单行且以句点结尾的 description.en；中文描述可选；可选 icon 为 GitHub 托管位图；一般不要手填 npm 字段，不要修改生成的 README，也不要碰别人的条目。一个 PR 最多 3 条，通常只提交自己这一个插件。截图由自己仓库的 screenshots.json 声明（1–8 张、相对路径不越界、GitHub 托管图片），无需为此改市场仓库。若指南已更新，以最新要求为准。',
-          '4. 提交前先向我展示准备写入的完整条目内容、目标市场仓库与分支、将要提交的文件、PR 标题/正文，以及自动检查与人工审核分别看什么。必须等我明确确认后才可以用我的 GitHub 身份 fork、建分支、提交或开 PR；若我还没有可用的 GitHub 登录或 PR 权限，先停下指导我在 GitHub 官网完成（密码、OTP、token 由我本人输入，不发到对话里）。不要擅自修改我的仓库设置、发 Release、改 package.json 或执行其他未授权动作。',
-          '5. PR 打开不等于上架成功。提交后把 PR 链接和编号告诉我，并跟踪 CI、维护者反馈和合并状态：自动检查失败时先翻译成人话，再给最小修复，只改当前 PR 分支并在同一 PR 留一条说明，不要重开重复 PR 或刷评论；若被要求修改、被标记 held: author 或长时间等待，说明这是待处理而非已通过，并按当时指南协助补正。最终是否收录由维护者决定，不能保证过审或给出确定上线时间；合并后提醒我关注市场同步，仍有延迟时先标注待确认而不要重复申请。'
+          '4. 准备完成后，先用简洁准确的中文说明将执行的操作：要写入的条目内容、目标市场仓库与分支、将提交哪些文件、PR 标题和正文，以及自动检查和人工审核分别检查什么；说明后直接以我的 GitHub 身份在授权范围内 fork、建分支、提交并开 PR，不要再次停下来等我回复“确认”。若我还没有可用的 GitHub 登录或 PR 权限，才停下指导我在 GitHub 官网完成（密码、OTP、令牌由我本人输入，不发到对话里）。不要修改我的仓库设置、发 Release、改 package.json、提交别人的条目或执行其他未授权动作。',
+          '5. PR 打开不等于上架成功。提交后把 PR 链接和编号告诉我，并跟踪 CI、维护者反馈和合并状态：自动检查失败时先用平实语言说明原因，再给最小修复，只改当前 PR 分支并在同一 PR 留一条说明，不要重开重复 PR 或重复评论；若被要求修改、被标记 held: author 或长时间等待，说明这是待处理而非已通过，并按当时指南协助补正。最终是否收录由维护者决定，不能保证过审或给出确定上线时间；合并后提醒我关注市场同步，仍有延迟时先标注待确认而不要重复申请。'
         )
       }
       return lines.join('\n')
@@ -409,76 +506,33 @@ window.__ModuleLoader__.load({
       var embedded = Boolean(props && props.embedded === true)
       var visible = !(props && props.visible === false)
       useDeskRevision()
-      var statusPair = React.useState(function () {
+      var [status, setStatus] = React.useState(function () {
         var cached = readCachedAvatar()
         if (cached) return { loading: true, hasToken: true, login: cached.login || '', avatar: cached.avatar || '', avatarData: cached.avatarData || '', tokenValid: true, tokenError: null, error: null }
         return { loading: true, hasToken: false, login: '', avatar: '', avatarData: '', tokenValid: false, tokenError: null, error: null }
       })
-      var status = statusPair[0]
-      var setStatus = statusPair[1]
-      var avatarBrokenPair = React.useState(false)
-      var avatarBroken = avatarBrokenPair[0]
-      var setAvatarBroken = avatarBrokenPair[1]
-      var showTokenPair = React.useState(false)
-      var showToken = showTokenPair[0]
-      var setShowToken = showTokenPair[1]
-      var tokenPair = React.useState('')
-      var token = tokenPair[0]
-      var setToken = tokenPair[1]
-      var reposPair = React.useState([])
-      var repos = reposPair[0]
-      var setRepos = reposPair[1]
-      var repoPair = React.useState('')
-      var repo = repoPair[0]
-      var setRepo = repoPair[1]
-      var repoOpenPair = React.useState(false)
-      var repoOpen = repoOpenPair[0]
-      var setRepoOpen = repoOpenPair[1]
-      var repoActivePair = React.useState(0)
-      var repoActive = repoActivePair[0]
-      var setRepoActive = repoActivePair[1]
-      var repoQueryPair = React.useState('')
-      var repoQuery = repoQueryPair[0]
-      var setRepoQuery = repoQueryPair[1]
-      var branchPair = React.useState('main')
-      var branch = branchPair[0]
-      var setBranch = branchPair[1]
-      var branchesPair = React.useState([])
-      var branches = branchesPair[0]
-      var setBranches = branchesPair[1]
-      var repoHintPair = React.useState('')
-      var repoHint = repoHintPair[0]
-      var setRepoHint = repoHintPair[1]
-      var dirPair = React.useState('')
-      var dir = dirPair[0]
-      var setDir = dirPair[1]
-      var pickingDirPair = React.useState(false)
-      var pickingDir = pickingDirPair[0]
-      var setPickingDir = pickingDirPair[1]
-      var msgPair = React.useState('')
-      var message = msgPair[0]
-      var setMessage = msgPair[1]
-      var busyPair = React.useState('')
-      var busy = busyPair[0]
-      var setBusy = busyPair[1]
-      var notePair = React.useState(null)
-      var note = notePair[0]
-      var setNote = notePair[1]
-      var viewPair = React.useState('manual')
-      var view = viewPair[0]
-      var setView = viewPair[1]
-      var scopesPair = React.useState(ASSIST_EMPTY_SCOPES)
-      var scopes = scopesPair[0]
-      var setScopes = scopesPair[1]
-      var projectPair = React.useState({ status: 'idle', kind: 'repo', name: '', version: '', exists: true })
-      var project = projectPair[0]
-      var setProject = projectPair[1]
-      var marketPair = React.useState({ status: 'idle', forName: '', message: '', plugin: null })
-      var market = marketPair[0]
-      var setMarket = marketPair[1]
-      var marketRetryPair = React.useState(0)
-      var marketRetry = marketRetryPair[0]
-      var setMarketRetry = marketRetryPair[1]
+      var [avatarBroken, setAvatarBroken] = React.useState(false)
+      var [showToken, setShowToken] = React.useState(false)
+      var [token, setToken] = React.useState('')
+      var [repos, setRepos] = React.useState([])
+      var [repo, setRepo] = React.useState('')
+      var [repoOpen, setRepoOpen] = React.useState(false)
+      var [repoActive, setRepoActive] = React.useState(0)
+      var [repoQuery, setRepoQuery] = React.useState('')
+      var [branch, setBranch] = React.useState('main')
+      var [branches, setBranches] = React.useState([])
+      var [repoHint, setRepoHint] = React.useState('')
+      var [dir, setDir] = React.useState('')
+      var [pickingDir, setPickingDir] = React.useState(false)
+      var [message, setMessage] = React.useState('')
+      var [busy, setBusy] = React.useState('')
+      var [note, setNote] = React.useState(null)
+      var pushAbortRef = React.useRef(null)
+      var [view, setView] = React.useState('manual')
+      var [scopes, setScopes] = React.useState(ASSIST_EMPTY_SCOPES)
+      var [project, setProject] = React.useState({ status: 'idle', kind: 'repo', name: '', version: '', exists: true })
+      var [market, setMarket] = React.useState({ status: 'idle', forName: '', message: '', plugin: null })
+      var [marketRetry, setMarketRetry] = React.useState(0)
 
       var statusSeq = React.useRef(0)
       var reposSeq = React.useRef(0)
@@ -935,11 +989,14 @@ window.__ModuleLoader__.load({
         if (targetRepo === '' || targetRepo.indexOf('/') < 0) { setNote({ kind: 'error', text: '请先选择仓库' }); return }
         if (targetDir === '') { setNote({ kind: 'error', text: '请填写本地目录的绝对路径' }); return }
         var parts = targetRepo.split('/')
+        var controller = typeof AbortController === 'function' ? new AbortController() : null
+        pushAbortRef.current = controller
         setBusy('push')
         setNote({ kind: 'info', text: '正在上传文件，请保持面板打开…' })
         api('/github-desk/push', {
           method: 'POST',
-          timeoutMs: 0,
+          timeoutMs: PUSH_TIMEOUT_MS,
+          signal: controller ? controller.signal : undefined,
           body: {
             owner: parts[0],
             repo: parts[1],
@@ -948,15 +1005,25 @@ window.__ModuleLoader__.load({
             message: message.trim() === '' ? 'update from dsh-github-desk' : message.trim(),
           },
         }).then(function (data) {
+          if (pushAbortRef.current === controller) pushAbortRef.current = null
           setBusy('')
-          var skipped = Array.isArray(data.skipped) ? data.skipped : []
-          var text = '推送成功：' + data.files + ' 个文件' + (skipped.length ? '，跳过 ' + skipped.length + ' 项' : '') + ' · ' + String(data.sha || '').slice(0, 7)
-          setNote({ kind: 'ok', text: text, url: data.url, details: skipped })
-        }).catch(function (error) {
+          setNote(pushOutcomeNote(null, data, retryPush))
+        }, function (error) {
+          if (pushAbortRef.current === controller) pushAbortRef.current = null
           setBusy('')
-          var failed = error && error.data && Array.isArray(error.data.failed) ? error.data.failed : null
-          setNote({ kind: 'error', text: '推送失败：' + messageOf(error), failed: failed })
+          setNote(pushOutcomeNote(error, null, retryPush))
         })
+      }
+
+      function retryPush() {
+        if (busy === '') push()
+      }
+
+      function cancelPush() {
+        var controller = pushAbortRef.current
+        if (!controller || controller.signal.aborted) return
+        setNote({ kind: 'info', text: '正在取消推送，等待本地服务确认…' })
+        controller.abort()
       }
 
       function switchView(next) {
@@ -1092,7 +1159,7 @@ window.__ModuleLoader__.load({
             if (marketRowState === 'listed') {
               marketTag = '已上架'
               marketTone = ' market-state listed'
-              scopeDesc = '市场已收录；新版本随 npm 发布自动同步，无需再次申请上架。'
+              scopeDesc = '新版本随 npm 发布自动同步，无需重复申请。'
               disabled = true
             } else if (marketRowState === 'unknown') {
               marketTag = '待核对'
@@ -1102,7 +1169,7 @@ window.__ModuleLoader__.load({
             } else if (marketRowState === 'absent') {
               marketTag = '未收录'
               marketTone = ' market-state'
-              scopeDesc = '目录暂未收录；AI 会先核对上架条件，再指导准备新申请，执行前仍会复核。'
+              scopeDesc = '尚未收录；AI 将核对上架条件，准备并提交申请，并说明关键步骤。'
             } else {
               marketTag = '核对中…'
               marketTone = ' market-state'
@@ -1140,7 +1207,7 @@ window.__ModuleLoader__.load({
           h('svg', { width: 13, height: 13, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', style: { flex: '0 0 auto', marginTop: 2 } },
             h('path', { d: 'M12 3 5 6v5c0 4.4 2.9 8 7 10 4.1-2 7-5.6 7-10V6l-7-3Z' }),
             h('path', { d: 'm9 12 2.2 2.2L15.5 10' })),
-          h('span', null, h('b', null, '先审查，再执行。 '), '新手上路先跟着 AI 的步骤做；npm 正式发布前仍需你确认。' + (allowed.indexOf('market') >= 0 ? '已上架插件不会重复申请上架。' : '市场上架由维护者审核。'))))
+          h('span', null, h('b', null, '检查通过后直接执行。'), 'AI 会先说明当前状态与操作范围，再仅处理已勾选项。GitHub 已连接时不重复登录，npm 凭据有效时直接发布，无需额外确认；仅在需要你补充信息、授权或处理异常时暂停。' + (allowed.indexOf('market') >= 0 ? '已上架插件不再重复提交。' : '市场上架由维护者审核。'))))
 
         if (hint !== '') out.push(h('div', { key: 'assist-hint', className: 'dsh-gd-assist-hint', role: 'status' }, hint))
         if (!hasSession) out.push(h('div', { key: 'assist-session-hint', className: 'dsh-gd-assist-hint', role: 'status' }, '未绑定当前会话输入，暂时不能交给 AI。'))
@@ -1156,7 +1223,8 @@ window.__ModuleLoader__.load({
         if (showReceipt) {
           out.push(h('div', { key: 'receipt', className: 'dsh-gd-receipt', role: 'status' },
             h('strong', null, '已交给当前会话'),
-            '等待 AI 先做只读检查；正式发布前仍由你确认，不会自动发布。'))
+            '已授权所选范围。AI 将先做只读检查，再执行授权操作并汇报结果；凭据有效且检查通过时直接完成，仅在遇到阻碍时请你处理。',
+            h('div', { className: 'dsh-gd-muted', style: { marginTop: 4 } }, '安全提示：密码、OTP 或访问令牌仅在本机或官网输入，切勿发送到对话中。')))
         }
         return out
       }
@@ -1165,7 +1233,7 @@ window.__ModuleLoader__.load({
         var out = []
         out.push(h(Label, { key: 'tl', text: withCancel ? '更换 GitHub 访问令牌' : 'GitHub 访问令牌' }))
         if (!withCancel) {
-          out.push(h('div', { key: 'tip', className: 'dsh-gd-muted', style: { marginBottom: 6 } }, '令牌只保存在本机 ~/.dsh/github-desk.json，不会上传到别处。classic token 勾选 repo；fine-grained token 需要 Contents: Read and write。'))
+          out.push(h('div', { key: 'tip', className: 'dsh-gd-muted', style: { marginBottom: 6 } }, '令牌只保存在本机 ~/.dsh/github-desk.json。classic token 勾选 repo；fine-grained token 需要 Contents: Read and write。'))
         }
         out.push(h('input', {
           key: 'ti', className: 'dsh-gd-input', type: 'password', autoComplete: 'off', value: token,
@@ -1340,7 +1408,7 @@ window.__ModuleLoader__.load({
         ))
         var branchTrim = branch.trim()
         var newBranch = branches.length > 0 && branchTrim !== '' && branches.indexOf(branchTrim) < 0
-        var branchHint = repoHint || (newBranch ? '分支不存在：推送时会从默认分支新建。' : (branches.length > 0 ? '可选已有分支，或直接输入新分支名。' : '选择仓库后会自动读取分支。'))
+        var branchHint = repoHint || (newBranch ? '分支不存在：推送时会从默认分支新建。' : (branches.length > 0 ? '可选已有分支，或输入新分支名。' : '选择仓库后会自动读取分支。')) 
         rows.push(h('div', { key: 'bhint', className: 'dsh-gd-muted', style: { marginTop: 4, minHeight: 16 } }, branchHint))
 
         var actionBtnStyle = { padding: '8px 16px', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 6 }
@@ -1352,18 +1420,24 @@ window.__ModuleLoader__.load({
             busy === 'push' ? h('span', { className: 'dsh-gd-spin', style: { width: 12, height: 12, borderWidth: 1.5, borderTopColor: '#fff' } }) : null,
             busy === 'push' ? '推送中…' : '推送到 GitHub'),
           h('span', { className: 'dsh-gd-muted', style: { flex: '1 1 auto', minWidth: 0 } }, '不删除远端已有但本地没有的文件'),
-          h('button', {
-            type: 'button', className: 'dsh-gd-btn primary dsh-gd-reset', onClick: resetManualForm, disabled: busy !== '' || pickingDir,
-            title: '清空手动推送表单（不影响 token 与登录状态）',
-            style: Object.assign({}, actionBtnStyle, { flex: '0 0 auto', marginLeft: 'auto' }),
-          }, '重置'),
+          busy === 'push'
+            ? h('button', {
+              type: 'button', className: 'dsh-gd-btn ghost', onClick: cancelPush,
+              title: '停止本次上传；已写入远端的内容会保留，请刷新仓库确认',
+              style: Object.assign({}, actionBtnStyle, { flex: '0 0 auto', marginLeft: 'auto' }),
+            }, '取消推送')
+            : h('button', {
+              type: 'button', className: 'dsh-gd-btn primary dsh-gd-reset', onClick: resetManualForm, disabled: busy !== '' || pickingDir,
+              title: '清空手动推送表单（不影响 token 与登录状态）',
+              style: Object.assign({}, actionBtnStyle, { flex: '0 0 auto', marginLeft: 'auto' }),
+            }, '重置'),
         ))
         } else {
           rows = rows.concat(assistantRows())
         }
       }
 
-      rows.push(h(NoteView, { key: 'note', note: note }))
+      rows.push(h(NoteView, { key: 'note', note: note, locked: busy !== '' }))
 
       if (embedded) {
         return h('div', { style: { display: 'flex', flexDirection: 'column', minHeight: 0 } }, rows)
@@ -1405,9 +1479,7 @@ window.__ModuleLoader__.load({
       }
       React.useEffect(function () { deskStore.bindSession({ sessionId: sessionId, inputActions: inputActions, draft: draft }) }, [sessionId, inputActions, draft])
       React.useEffect(function () { return function () { deskStore.unbindSession(inputActions) } }, [inputActions])
-      var brokenPair = React.useState(false)
-      var broken = brokenPair[0]
-      var setBroken = brokenPair[1]
+      var [broken, setBroken] = React.useState(false)
       React.useEffect(function () { setBroken(false) }, [avatar])
       var src = (!broken && avatar) ? avatar : GH_AVATAR
       return h('button', {

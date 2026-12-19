@@ -15,7 +15,7 @@ try {
   const mod = await import(moduleUrl)
   const {
     collectFiles, guardedHandle, mergeValidatedProfile, saveConfig, readConfig, inspectProject, lookupMarketStatus,
-    isValidRepoPart, isValidBranchName, makeLazyModuleLoader,
+    isValidRepoPart, isValidBranchName, makeLazyModuleLoader, isSameOrigin, githubHttpError,
   } = mod.__testing
   const configPath = join(temp, 'github-desk.json')
 
@@ -261,6 +261,59 @@ try {
   assert.equal(wrongMarketMethod.status, 405)
   assert.equal(logged.length, loggedBeforeRoute, 'market lookup validation never logs stack leaks')
   console.log('PASS  market-status route validates input and only accepts read methods')
+
+  // 8. The route is registered through DSH's admission contract: owner authentication is
+  // explicit on the whole prefix, never omitted or replaced with an anonymous policy.
+  let registeredRoute = null
+  let registeredDisposeCalls = 0
+  let effectCount = 0
+  let routeCleanup = null
+  const host = {
+    webServer: {
+      register(route) {
+        registeredRoute = route
+        return () => { registeredDisposeCalls++ }
+      },
+    },
+    effect(setup, label) {
+      effectCount++
+      assert.equal(label, 'github-desk: routes')
+      routeCleanup = setup()
+    },
+  }
+  mod.apply(host)
+  assert.equal(effectCount, 1)
+  assert.equal(registeredRoute.kind, 'prefix')
+  assert.equal(registeredRoute.path, '/github-desk')
+  assert.equal(registeredRoute.handler, guardedHandle)
+  assert.equal(registeredRoute.auth, 'required', 'all routes require an admitted live Peer')
+  assert.equal(typeof routeCleanup, 'function')
+  routeCleanup()
+  assert.equal(registeredDisposeCalls, 1, 'the host registration disposer is released exactly once')
+  console.log('PASS  routes explicitly require DSH admission and release their registration on unload')
+
+  // 9. Write routes require an explicit matching browser Origin, not merely an authenticated Peer.
+  assert.equal(isSameOrigin({ headers: { origin: 'http://127.0.0.1:51292', host: '127.0.0.1:51292' } }), true)
+  assert.equal(isSameOrigin({ headers: { origin: 'https://harness.example', host: 'harness.example' } }), true)
+  for (const headers of [
+    {}, { host: 'localhost:1' }, { origin: 'http://localhost:1' }, { origin: 'null', host: 'localhost:1' },
+    { origin: 'http://evil.example', host: 'localhost:1' }, { origin: 'http://localhost:2', host: 'localhost:1' },
+    { origin: 'file://localhost:1', host: 'localhost:1' }, { origin: 'http://localhost:1/path', host: 'localhost:1' },
+  ]) assert.equal(isSameOrigin({ headers }), false, 'untrusted write origin: ' + JSON.stringify(headers))
+  const noOriginToken = makeRes()
+  await guardedHandle({ url: '/github-desk/token/clear', method: 'POST', headers: { host: 'localhost:51292' } }, noOriginToken)
+  assert.equal(noOriginToken.status, 403)
+  assert.deepEqual(JSON.parse(noOriginToken.body), { ok: false, error: 'cross-origin request rejected' })
+  console.log('PASS  write routes reject missing, opaque and cross-origin Origin headers')
+
+  // 10. GitHub rate limits remain distinguishable from an invalid token and carry Retry-After when supplied.
+  const limited = githubHttpError(429, {}, '', new Headers({ 'retry-after': '45' }))
+  assert.equal(limited.kind, 'rate_limit')
+  assert.equal(limited.retryAfter, 45)
+  assert.match(limited.error, /不是 token 失效/)
+  assert.match(limited.error, /45 秒/)
+  assert.equal(githubHttpError(401, {}, '', {}).kind, 'auth')
+  console.log('PASS  GitHub rate-limit responses stay distinct from invalid-token errors')
 } finally {
   if (previousHome === undefined) delete process.env.DSH_HOME
   else process.env.DSH_HOME = previousHome
