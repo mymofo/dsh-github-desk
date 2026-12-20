@@ -2,7 +2,7 @@
 
 在 DSH 输入框工具栏放一枚 GitHub 头像：在本机保存 token、选择仓库、把本地文件夹推送到 GitHub，也可以把 GitHub / npm / 插件市场的发布需求交给当前会话的 AI 助手。无需安装本地 Git。
 
-当前本地候选版本：**0.2.3**（尚未发布）。
+当前版本：**0.2.3**。
 
 A lightweight GitHub desk inside the DSH composer: push a local folder through `api.github.com`, inspect repos and commits, and hand a scoped release brief to the current chat's AI assistant.
 
