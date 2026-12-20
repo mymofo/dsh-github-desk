@@ -15,11 +15,12 @@
  * 路由准入：整个 /github-desk 前缀显式声明 auth: 'required'，由 DSH WebServer
  * 在请求进入业务处理器之前验证已登录的 Owner Peer；读接口和写接口都不匿名开放。
  */
-import { readFile, writeFile, readdir, stat, rename, unlink } from 'node:fs/promises'
+import { readFile, writeFile, readdir, stat, rename, unlink, open } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, dirname, sep, resolve, relative, isAbsolute } from 'node:path'
 import { request as httpsRequest } from 'node:https'
 import { createRequire } from 'node:module'
+import { randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 import tls from 'node:tls'
 import { createSecretStore } from './secret-store.js'
@@ -41,6 +42,58 @@ let configSaveSeq = 0
 let authMutationSeq = 0
 let secretStore = createSecretStore()
 let tokenCache = null
+const pushJobs = new Map()
+const pendingPushCancels = new Map()
+const PUSH_JOB_TTL_MS = 10 * 60 * 1000
+const MAX_PUSH_JOBS = 100
+const MAX_PENDING_CANCELS = 1000
+
+function isValidOperationId(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{8,80}$/.test(value)
+}
+
+// 只清理过期回执；状态查询、取消和幂等重放都不得顺手淘汰仍在 TTL 内的任务。
+function pruneExpiredPushJobs(now = Date.now()) {
+  for (const [id, entry] of pendingPushCancels) {
+    if (now - entry > PUSH_JOB_TTL_MS) pendingPushCancels.delete(id)
+  }
+  for (const [id, job] of pushJobs) {
+    if (job.state === 'done' && now - job.finishedAt > PUSH_JOB_TTL_MS) pushJobs.delete(id)
+  }
+}
+
+// 仅在确认这是一个新 operationId、准备接收新任务时调用；绝不能在查重前淘汰。
+function makeRoomForNewPushJob(now = Date.now()) {
+  pruneExpiredPushJobs(now)
+  // 只淘汰最旧的已结束任务；运行中的任务一旦被移除，同 operationId 的重试就会再次执行。
+  while (pushJobs.size >= MAX_PUSH_JOBS) {
+    let oldestDone = ''
+    for (const [id, job] of pushJobs) {
+      if (job.state === 'done') { oldestDone = id; break }
+    }
+    if (oldestDone === '') break
+    pushJobs.delete(oldestDone)
+  }
+}
+
+function rememberPendingCancel(operationId, now = Date.now()) {
+  while (pendingPushCancels.size >= MAX_PENDING_CANCELS) {
+    const oldest = pendingPushCancels.keys().next().value
+    if (oldest === undefined) break
+    pendingPushCancels.delete(oldest)
+  }
+  pendingPushCancels.set(operationId, now)
+}
+
+function isAmbiguousRemoteFailure(result) {
+  const kind = result && result.kind
+  return Boolean(result && result.canceled) || kind === 'canceled' || kind === 'network' || kind === 'timeout' ||
+    kind === 'response_too_large' || kind === 'server'
+}
+
+function shouldSkipDir(name) {
+  return Object.prototype.hasOwnProperty.call(SKIP_DIRS, String(name).toLowerCase())
+}
 
 function isValidRepoPart(value) {
   return typeof value === 'string' && value.length > 0 && value.length <= 100 &&
@@ -56,6 +109,25 @@ function isValidBranchName(value) {
   if (value.startsWith('/') || value.endsWith('/') || value.includes('//') || value.includes('..') || value.includes('@{')) return false
   if (value.endsWith('.') || value.endsWith('.lock')) return false
   return value.split('/').every((part) => part !== '' && !part.startsWith('.') && !part.endsWith('.lock'))
+}
+
+function isLocalAbsolutePath(value) {
+  if (typeof value !== 'string' || value === '') return false
+  // 双斜杠/双反斜杠在 Windows 上是 UNC。预检和上传都不访问网络共享，避免隐式 SMB 认证。
+  if (/^[\\/]{2}/.test(value)) return false
+  return isAbsolute(value)
+}
+
+const NPM_PACKAGE_NAME_RE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/
+const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
+
+function isValidPackageName(value) {
+  return typeof value === 'string' && value.length > 0 && value.length <= 214 &&
+    !value.includes('..') && NPM_PACKAGE_NAME_RE.test(value)
+}
+
+function isValidPackageVersion(value) {
+  return typeof value === 'string' && value.length > 0 && value.length <= 128 && SEMVER_RE.test(value)
 }
 
 
@@ -237,41 +309,124 @@ async function writeConfigFile(payload) {
   }
 }
 
-async function readConfig() {
+function storageInfo(state, storedToken = false) {
+  const supported = secretStore.available()
+  if (state === 'encrypted') {
+    return { state, storedToken: true, note: '登录凭据已用当前 Windows 用户的系统加密（DPAPI）保护。' }
+  }
+  if (state === 'plaintext') {
+    return {
+      state, storedToken: true,
+      note: supported
+        ? '当前登录凭据仍只受本机文件权限保护，尚未完成 Windows 系统加密；下次读取会自动重试，不会写入新的明文凭据。'
+        : '这台电脑不支持 Windows 系统加密（DPAPI）；登录凭据目前只能以仅本机文件权限保护，请保护好你的系统账户与文件。',
+    }
+  }
+  if (state === 'unreadable') {
+    return {
+      state, storedToken,
+      note: supported
+        ? '已保存的登录凭据暂时无法用 Windows 系统加密解锁；这不代表已经退出登录。请稍后重试；若持续失败，可清除后重新登录。'
+        : '已保存的登录凭据由 Windows 用户加密（DPAPI）保护，当前系统无法解锁。请回到原 Windows 账户使用，或清除后重新登录。',
+    }
+  }
+  if (state === 'invalid-record') {
+    return {
+      state, storedToken: true,
+      note: '本机保存的登录凭据记录无效、已损坏，或不属于当前 Windows 用户，无法解锁；重试不会恢复，请清除后重新登录。',
+    }
+  }
+  if (state === 'invalid-config') {
+    return {
+      state, storedToken: false,
+      note: '本机登录配置文件不是有效的 JSON 对象，无法确认登录状态。请检查 ~/.dsh/github-desk.json 的格式，或清除后重新登录。',
+    }
+  }
+  if (state === 'unsupported') {
+    return { state, storedToken: false, note: '这台电脑不支持 Windows 系统加密（DPAPI）；登录后令牌只能以仅本机文件权限保存，请保护好你的系统账户与文件。' }
+  }
+  if (state === 'error') {
+    return { state, storedToken: false, note: '无法读取本机登录配置文件（权限或读取错误）；登录状态未知，也无法确认是否保存过凭据。请检查 ~/.dsh/github-desk.json 的读取权限后重试。' }
+  }
+  if (!supported) {
+    return { state: 'unsupported', storedToken: false, note: '这台电脑不支持 Windows 系统加密（DPAPI）；登录后令牌只能以仅本机文件权限保存，请保护好你的系统账户与文件。' }
+  }
+  return { state: 'none', storedToken: false, note: '登录后将使用当前 Windows 用户的系统加密（DPAPI）保存令牌。' }
+}
+
+function isCredentialBlocked(storage) {
+  return Boolean(storage) && ['unreadable', 'invalid-record', 'invalid-config', 'error'].includes(storage.state)
+}
+
+function emptyConfig() {
+  return { token: '', login: '', avatar: '', avatarData: '' }
+}
+
+/**
+ * 必须在 withConfigLock 内调用。凭据读取、旧明文迁移和写回都在同一把锁内完成，
+ * 并在慢速 DPAPI 调用之后核对登录操作代次与磁盘旧记录，避免把旧 token 写回。
+ */
+async function readConfigLocked() {
+  let raw
+  try {
+    raw = await readFile(CONFIG_PATH, 'utf8')
+  } catch (error) {
+    return { config: emptyConfig(), storage: storageInfo(error && error.code === 'ENOENT' ? 'none' : 'error', false) }
+  }
   let parsed
   try {
-    parsed = JSON.parse(await readFile(CONFIG_PATH, 'utf8'))
+    parsed = JSON.parse(raw)
   } catch (error) {
-    return { token: '', login: '', avatar: '', avatarData: '' }
+    return { config: emptyConfig(), storage: storageInfo('invalid-config', false) }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { config: emptyConfig(), storage: storageInfo('invalid-config', false) }
   }
   const profile = profileFields(parsed)
   const record = parsed.tokenSecret
-  if (record && typeof record === 'object') {
+  if (Object.prototype.hasOwnProperty.call(parsed, 'tokenSecret')) {
+    if (!record || typeof record !== 'object' || Array.isArray(record)) {
+      tokenCache = null
+      return { config: { token: '', ...profile }, storage: storageInfo('invalid-record', true) }
+    }
     if (tokenCache && tokenCache.scheme === record.scheme && tokenCache.data === record.data) {
-      return { token: tokenCache.value, ...profile }
+      return { config: { token: tokenCache.value, ...profile }, storage: storageInfo('encrypted') }
     }
     try {
       const token = await secretStore.unseal(record)
       tokenCache = { scheme: record.scheme, data: record.data, value: token }
-      return { token, ...profile }
+      return { config: { token, ...profile }, storage: storageInfo('encrypted') }
     } catch (error) {
       tokenCache = null
-      return { token: '', ...profile }
+      if (error && error.code === 'SECURE_STORAGE_INVALID_RECORD') {
+        return { config: { token: '', ...profile }, storage: storageInfo('invalid-record', true) }
+      }
+      return { config: { token: '', ...profile }, storage: storageInfo('unreadable', true) }
     }
   }
   const plain = typeof parsed.token === 'string' ? parsed.token : ''
   if (plain !== '' && secretStore.available()) {
+    const generation = authMutationSeq
     try {
       const sealed = await secretStore.seal(plain)
-      // 迁移时保留凭据字段，去掉明文 token；只有原子写成功后才返回并使用缓存。
-      await writeConfigFile({ ...profile, tokenSecret: sealed })
-      tokenCache = { scheme: sealed.scheme, data: sealed.data, value: plain }
-      return { token: plain, ...profile }
+      if (generation === authMutationSeq) {
+        // 慢速系统加密完成后重新读取磁盘，确认仍是同一条旧明文，再原子迁移。
+        let latest = null
+        try { latest = JSON.parse(await readFile(CONFIG_PATH, 'utf8')) } catch (error) {}
+        if (latest && !latest.tokenSecret && latest.token === plain) {
+          const latestProfile = profileFields(latest)
+          await writeConfigFile({ ...latestProfile, tokenSecret: sealed })
+          tokenCache = { scheme: sealed.scheme, data: sealed.data, value: plain }
+          return { config: { token: plain, ...latestProfile }, storage: storageInfo('encrypted') }
+        }
+      }
     } catch (error) {
-      // 加密或写盘失败都不能丢掉仍可用的旧 token；文件保持原样。
+      // 加密或写盘失败不能丢掉仍可用的旧 token；保留原文件，下次读取再重试迁移。
     }
+    return { config: { token: plain, ...profile }, storage: storageInfo('plaintext') }
   }
-  return { token: plain, ...profile }
+  if (plain !== '') return { config: { token: plain, ...profile }, storage: storageInfo('plaintext') }
+  return { config: { token: '', ...profile }, storage: storageInfo(secretStore.available() ? 'none' : 'unsupported') }
 }
 
 function withConfigLock(task) {
@@ -281,6 +436,7 @@ function withConfigLock(task) {
 }
 
 async function writeConfig(config) {
+  if (!config || typeof config !== 'object') throw new Error('invalid config')
   const token = typeof config.token === 'string' ? config.token : ''
   const profile = {
     login: typeof config.login === 'string' ? config.login : '',
@@ -289,16 +445,32 @@ async function writeConfig(config) {
   }
   let sealed = null
   if (token !== '' && secretStore.available()) {
-    try { sealed = await secretStore.seal(token) } catch (error) { sealed = null }
+    try {
+      sealed = await secretStore.seal(token)
+    } catch (error) {
+      const failure = new Error('无法用 Windows 系统加密保存登录凭据，本次未保存，原有登录保持不变。请稍后重试。')
+      failure.code = 'GITHUB_DESK_STORAGE_UNAVAILABLE'
+      throw failure
+    }
   }
-  // 系统加密失败时明确降级为仅文件权限保护，绝不把 token 写丢。
+  // Windows 上加密失败即中止且不碰旧文件；只有平台本身不支持 DPAPI 才使用仅文件权限方式，
+  // 且读取状态会如实返回“仅本机文件权限保护”，不会假称已加密。
   const payload = sealed ? { ...profile, tokenSecret: sealed } : { ...profile, token }
   await writeConfigFile(payload)
   tokenCache = sealed ? { scheme: sealed.scheme, data: sealed.data, value: token } : null
+  return token === '' ? storageInfo('none') : sealed ? storageInfo('encrypted') : storageInfo('plaintext')
 }
 
 function saveConfig(config) {
   return withConfigLock(() => writeConfig(config))
+}
+
+function readConfigDetailed() {
+  return withConfigLock(readConfigLocked)
+}
+
+async function readConfig() {
+  return (await readConfigDetailed()).config
 }
 
 function retryAfterSeconds(headers) {
@@ -409,7 +581,7 @@ async function collectFiles(root, maxFiles) {
     for (const entry of entries) {
       const full = join(dir, entry.name)
       if (entry.isDirectory()) {
-        if (SKIP_DIRS[entry.name] === true) continue
+        if (shouldSkipDir(entry.name)) continue
         await walk(full)
         continue
       }
@@ -442,6 +614,46 @@ async function collectFiles(root, maxFiles) {
   return { root: rootAbs, files, skipped }
 }
 
+/**
+ * 实际上传时按真实字节数读取。目录扫描后文件仍可能被替换/增长，不能只信先前的 stat：
+ * 从打开的文件句柄分块读取，超过上限立即中止，既不整读超限文件也不超过单文件上限。
+ */
+async function readRegularFileBounded(filePath, limitBytes) {
+  const limit = Number.isFinite(limitBytes) && limitBytes >= 0 ? limitBytes : MAX_FILE_BYTES
+  let handle
+  try {
+    handle = await open(filePath, 'r')
+    const info = await handle.stat()
+    if (!info.isFile()) {
+      const error = new Error('not a regular file')
+      error.code = 'NOT_REGULAR_FILE'
+      throw error
+    }
+    if (info.size > limit) {
+      const error = new Error('file too large')
+      error.code = 'FILE_TOO_LARGE'
+      throw error
+    }
+    const chunks = []
+    let total = 0
+    const buffer = Buffer.allocUnsafe(64 * 1024)
+    while (true) {
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null)
+      if (bytesRead === 0) break
+      total += bytesRead
+      if (total > limit) {
+        const error = new Error('file too large')
+        error.code = 'FILE_TOO_LARGE'
+        throw error
+      }
+      chunks.push(Buffer.from(buffer.subarray(0, bytesRead)))
+    }
+    return Buffer.concat(chunks, total)
+  } finally {
+    if (handle) await handle.close().catch(() => {})
+  }
+}
+
 async function fetchAvatarData(url) {
   if (typeof url !== 'string' || url === '') return ''
   try {
@@ -461,8 +673,9 @@ async function fetchAvatarData(url) {
 // 只更新资料缓存；绝不把旧请求里的 token 写回去。
 async function mergeValidatedProfile(snapshotToken, profile) {
   return withConfigLock(async () => {
-    const current = await readConfig()
-    if (current.token !== snapshotToken) return { stale: true, current }
+    const detailed = await readConfigLocked()
+    const current = detailed.config
+    if (current.token !== snapshotToken) return { stale: true, current, storage: detailed.storage }
     const next = {
       token: current.token,
       login: typeof profile.login === 'string' ? profile.login : '',
@@ -470,19 +683,34 @@ async function mergeValidatedProfile(snapshotToken, profile) {
       avatarData: typeof profile.avatarData === 'string' ? profile.avatarData : '',
     }
     const changed = next.login !== current.login || next.avatar !== current.avatar || next.avatarData !== current.avatarData
-    if (changed) await writeConfig(next)
-    return { stale: false, config: next }
+    let storage = detailed.storage
+    if (changed) {
+      try {
+        storage = await writeConfig(next)
+      } catch (error) {
+        // 资料缓存写不回不影响已经解出的 token；旧文件保持原样，下次状态请求再校准资料。
+        if (error && error.code === 'GITHUB_DESK_STORAGE_UNAVAILABLE') return { stale: false, config: current, storage: detailed.storage }
+        throw error
+      }
+    }
+    return { stale: false, config: next, storage }
   })
 }
 
-async function handleStatus(res) {
-  const config = await readConfig()
-  const storageNote = secretStore.describe()
+async function handleStatus(res, verifyUser = (token) => gh('/user', { token })) {
+  const detailed = await readConfigDetailed()
+  const config = detailed.config
+  let storage = detailed.storage
   if (config.token === '') {
-    sendJson(res, 200, { ok: true, hasToken: false, login: '', avatar: '', avatarData: '', tokenValid: false, tokenError: null, configPath: CONFIG_PATH, storageNote })
+    const unreadable = isCredentialBlocked(storage)
+    sendJson(res, 200, {
+      ok: true, hasToken: false, storedToken: storage.storedToken, login: config.login, avatar: config.avatar, avatarData: config.avatarData,
+      tokenValid: false, tokenStatus: unreadable ? 'unreadable' : 'signed_out', tokenError: null,
+      configPath: CONFIG_PATH, storageState: storage.state, storageNote: storage.note,
+    })
     return
   }
-  const me = await gh('/user', { token: config.token })
+  const me = await verifyUser(config.token)
   if (me.ok === true) {
     const login = typeof me.data.login === 'string' ? me.data.login : ''
     const avatar = typeof me.data.avatar_url === 'string' ? me.data.avatar_url : ''
@@ -493,38 +721,76 @@ async function handleStatus(res) {
     const saved = await mergeValidatedProfile(config.token, { login, avatar, avatarData })
     if (saved.stale === true) {
       const current = saved.current
+      storage = saved.storage
       if (current.token === '') {
-        sendJson(res, 200, { ok: true, hasToken: false, login: '', avatar: '', avatarData: '', tokenValid: false, tokenError: null, configPath: CONFIG_PATH, storageNote })
+        const unreadable = isCredentialBlocked(storage)
+        sendJson(res, 200, {
+          ok: true, hasToken: false, storedToken: storage.storedToken, login: current.login, avatar: current.avatar, avatarData: current.avatarData,
+          tokenValid: false, tokenStatus: unreadable ? 'unreadable' : 'signed_out', tokenError: null,
+          configPath: CONFIG_PATH, storageState: storage.state, storageNote: storage.note,
+        })
       } else {
-        sendJson(res, 200, { ok: true, hasToken: true, login: current.login, avatar: current.avatar, avatarData: current.avatarData, tokenValid: false, tokenError: '登录状态刚刚发生变化，请刷新后重试', configPath: CONFIG_PATH, storageNote })
+        sendJson(res, 200, {
+          ok: true, hasToken: true, storedToken: storage.storedToken, login: current.login, avatar: current.avatar, avatarData: current.avatarData,
+          tokenValid: false, tokenStatus: 'unverified', tokenError: '登录状态刚刚发生变化，请刷新后重试',
+          configPath: CONFIG_PATH, storageState: storage.state, storageNote: storage.note,
+        })
       }
       return
     }
     const next = saved.config
+    storage = saved.storage
     sendJson(res, 200, {
       ok: true,
       hasToken: true,
+      storedToken: storage.storedToken,
       login: next.login,
       avatar: next.avatar,
       avatarData: next.avatarData,
       tokenValid: true,
+      tokenStatus: 'valid',
       tokenError: null,
       configPath: CONFIG_PATH,
-      storageNote,
+      storageState: storage.state,
+      storageNote: storage.note,
     })
     return
   }
-  // 网络不可用或 GitHub 临时出错时不要清掉本地 token，只回到缓存资料并告诉客户端校验失败。
+  // 等待 GitHub 校验期间本机凭据可能被替换；先看最新本机状态，绝不把已经清除的旧 token 报成仍已连接。
+  const latest = await readConfigDetailed()
+  if (latest.config.token !== config.token) {
+    storage = latest.storage
+    if (latest.config.token === '') {
+      const unreadable = isCredentialBlocked(storage)
+      sendJson(res, 200, {
+        ok: true, hasToken: false, storedToken: storage.storedToken, login: latest.config.login, avatar: latest.config.avatar, avatarData: latest.config.avatarData,
+        tokenValid: false, tokenStatus: unreadable ? 'unreadable' : 'signed_out', tokenError: null,
+        configPath: CONFIG_PATH, storageState: storage.state, storageNote: storage.note,
+      })
+    } else {
+      sendJson(res, 200, {
+        ok: true, hasToken: true, storedToken: storage.storedToken, login: latest.config.login, avatar: latest.config.avatar, avatarData: latest.config.avatarData,
+        tokenValid: false, tokenStatus: 'unverified', tokenError: '登录状态刚刚发生变化，请刷新后重试',
+        configPath: CONFIG_PATH, storageState: storage.state, storageNote: storage.note,
+      })
+    }
+    return
+  }
+  // 只有 GitHub 明确返回 401 才判定失效；断网、限流或服务端暂时出错只表示此次校验未完成。
+  const invalid = me.code === 401
   sendJson(res, 200, {
     ok: true,
     hasToken: true,
+    storedToken: storage.storedToken,
     login: config.login,
     avatar: config.avatar,
     avatarData: config.avatarData,
     tokenValid: false,
+    tokenStatus: invalid ? 'invalid' : 'unverified',
     tokenError: me.error,
     configPath: CONFIG_PATH,
-    storageNote,
+    storageState: storage.state,
+    storageNote: storage.note,
   })
 }
 
@@ -552,8 +818,24 @@ async function handleToken(req, res) {
     sendJson(res, 409, { ok: false, error: '登录状态已变化，本次结果已丢弃，请重试' })
     return
   }
-  await saveConfig(config)
-  sendJson(res, 200, { ok: true, login: config.login, avatar: config.avatar, avatarData: config.avatarData || '' })
+  let storage
+  try {
+    storage = await saveConfig(config)
+  } catch (error) {
+    if (error && error.code === 'GITHUB_DESK_STORAGE_UNAVAILABLE') {
+      sendJson(res, 503, { ok: false, error: '无法用 Windows 系统加密保存登录凭据，本次未保存，原有登录保持不变。请稍后重试。' })
+      return
+    }
+    throw error
+  }
+  if (seq !== authMutationSeq) {
+    sendJson(res, 409, { ok: false, error: '登录状态已变化，本次结果已丢弃，请重试' })
+    return
+  }
+  sendJson(res, 200, {
+    ok: true, login: config.login, avatar: config.avatar, avatarData: config.avatarData || '',
+    storageState: storage.state, storageNote: storage.note, storedToken: storage.storedToken,
+  })
 }
 
 async function handleRepos(res) {
@@ -647,6 +929,7 @@ async function pushProject(input, options) {
   if (!isValidRepoPart(owner) || !isValidRepoPart(repo)) return badRequest('owner 或 repo 名称不合法')
   if (!isValidBranchName(branch)) return badRequest('分支名不合法：不能包含 ..、控制字符、空格或 Git 禁止的符号，也不能以 / 或 .lock 结尾')
   if (message.length > 2000) return badRequest('提交说明太长（最多 2000 个字符）')
+  if (!isLocalAbsolutePath(dir)) return badRequest('本地目录必须是本机磁盘的绝对路径（不支持网络共享 UNC 路径）')
   if (signal && signal.aborted) return canceled({ error: '推送已取消，尚未修改远端。' })
   let dirInfo = null
   try { dirInfo = await stat(dir) } catch (error) { dirInfo = null }
@@ -711,22 +994,25 @@ async function pushProject(input, options) {
   if (isEmpty === true) {
     const first = files[0]
     let bytes = null
-    try { bytes = await readFile(first.abs) } catch (error) { bytes = null }
-    if (bytes === null) return fail('仓库是空的，且第一个文件读不到：' + first.path)
+    try { bytes = await readRegularFileBounded(first.abs) } catch (error) {
+      return fail(error && error.code === 'FILE_TOO_LARGE'
+        ? '仓库是空的，且第一个文件在扫描后变大，超过 100MB 上限：' + first.path
+        : '仓库是空的，且第一个文件读不到：' + first.path)
+    }
     if (signal && signal.aborted) return canceled({ error: '推送已取消，尚未修改远端。' })
     const putPath = base + '/contents/' + encodePath(first.path)
     const encoded = bytes.toString('base64')
     let put = await callGh(putPath, { method: 'PUT', body: { message, content: encoded, branch }, timeoutMs: 180000, signal })
-    if (put.canceled) return canceled({ error: '推送已取消；空仓库的初始提交可能已写入，但未收到确认。请先刷新仓库确认，再决定是否重试。', uncertain: true })
+    if (put.canceled) return canceled({ error: '推送已取消；空仓库的初始提交可能已写入，但未收到确认。请先刷新仓库确认，再决定是否重试。', uncertain: true, remoteChanged: null })
     // 只在目标就是默认分支时才兼容“省略 branch”的回退，避免把内容误推到默认分支。
     if (put.ok !== true && put.code === 422 && emptyRepoDefaultBranch !== '' && branch === emptyRepoDefaultBranch) {
       put = await callGh(putPath, { method: 'PUT', body: { message, content: encoded }, timeoutMs: 180000, signal })
-      if (put.canceled) return canceled({ error: '推送已取消；空仓库的初始提交可能已写入，但未收到确认。请先刷新仓库确认，再决定是否重试。', uncertain: true })
+      if (put.canceled) return canceled({ error: '推送已取消；空仓库的初始提交可能已写入，但未收到确认。请先刷新仓库确认，再决定是否重试。', uncertain: true, remoteChanged: null })
     }
     if (put.ok !== true) {
-      const uncertain = put.kind === 'network' || put.kind === 'timeout' || put.kind === 'response_too_large'
+      const uncertain = isAmbiguousRemoteFailure(put)
       return ghFailed('仓库是空的，先建初始提交也失败了', put, uncertain
-        ? { uncertain: true, error: '仓库是空的，初始提交的结果未确认（' + put.error + '）。请先刷新仓库：若已有首个文件，重试会补齐其余文件。' }
+        ? { uncertain: true, remoteChanged: null, error: '仓库是空的，初始提交的结果未确认（' + put.error + '）。请先刷新仓库：若已有首个文件，重试会补齐其余文件。' }
         : {})
     }
     const again = await callGh(headPath, { signal })
@@ -772,7 +1058,13 @@ async function pushProject(input, options) {
     const results = await Promise.all(slice.map(async (file) => {
       if (signal && signal.aborted) return { file, error: '请求已取消', canceled: true, kind: 'canceled' }
       let content
-      try { content = await readFile(file.abs) } catch (error) { return { file, error: '读不到文件', kind: 'read_failed' } }
+      try { content = await readRegularFileBounded(file.abs) } catch (error) {
+        return {
+          file,
+          error: error && error.code === 'FILE_TOO_LARGE' ? '文件在扫描后变大，超过 100MB 上限' : '读不到文件',
+          kind: error && error.code === 'FILE_TOO_LARGE' ? 'file_too_large' : 'read_failed',
+        }
+      }
       const blob = await callGh(base + '/git/blobs', {
         method: 'POST',
         body: { content: content.toString('base64'), encoding: 'base64' },
@@ -832,37 +1124,102 @@ async function pushProject(input, options) {
   }
   if (ref.ok !== true) {
     const detail = commit.data.sha
+    const ambiguous = isAmbiguousRemoteFailure(ref)
     const info = { kind: ref.kind || 'ref_failed', retryAfter: ref.retryAfter, commit: detail, filesUploaded: entries.length, skipped: excluded }
     if (bootstrap) Object.assign(info, { partial: true, remoteChanged: true, completedFiles: 1 })
-    if (ref.canceled) return canceled(Object.assign({ error: '推送已取消。已上传的文件未写入远端分支（临时 commit ' + detail + ' 未挂到分支），远端分支保持推送前状态。' }, bootstrap ? { partial: true, remoteChanged: true, completedFiles: 1, commit: bootstrap.commit, files: files.map((file) => file.path) } : { commit: detail, filesUploaded: entries.length }))
+    if (ambiguous) Object.assign(info, bootstrap ? { uncertain: true } : { uncertain: true, remoteChanged: null })
+    if (ref.canceled) return canceled(Object.assign({
+      error: '推送已取消，但更新远端分支的结果未确认：分支可能已经更新，也可能尚未更新。请先刷新仓库核对最新提交，不要立即重试。',
+    }, info, bootstrap ? { commit: bootstrap.commit, files: files.map((file) => file.path) } : {}))
     if (ref.code === 422) return fail('远端分支在推送期间出现了新提交，本次没有覆盖它。请刷新后重试（新 commit ' + detail + ' 未挂到分支）。', info)
+    if (ambiguous) {
+      return fail('更新远端分支的结果未确认：' + ref.error + '。已上传的文件和临时 commit ' + detail + ' 可能已挂到分支，也可能没有；请先刷新仓库核对最新提交，不要立即重试。' + (bootstrap ? '空仓库的首个引导文件已提交。' : ''), info)
+    }
     return fail('文件已上传并生成临时 commit，但更新远端分支失败：' + ref.error + '（commit ' + detail + '；' + (bootstrap ? '远端仍只有空仓库引导提交的首个文件' : '远端分支未改变') + '，可重试推送）', info)
   }
   return success(commit.data.sha)
 }
 
-async function handlePush(req, res) {
+async function handlePush(req, res, runPush = pushProject) {
   const body = await readJson(req, 256 * 1024)
   if (body.ok !== true) { sendJson(res, 400, { ok: false, error: body.error }); return }
+  const input = body.value || {}
+  let operationId = input.operationId
+  if (operationId === undefined || operationId === null || operationId === '') operationId = randomUUID()
+  if (!isValidOperationId(operationId)) { sendJson(res, 400, { ok: false, error: '推送请求标识不合法' }); return }
+  pruneExpiredPushJobs()
+  const existing = pushJobs.get(operationId)
+  if (existing) {
+    if (existing.state === 'running') {
+      sendJson(res, 409, { ok: false, kind: 'push_in_progress', operationId, error: '这次推送仍在进行中。请先刷新仓库核对状态，不要重复提交。' })
+    } else {
+      sendJson(res, 200, existing.result)
+    }
+    return
+  }
+  makeRoomForNewPushJob()
+  if (pushJobs.size >= MAX_PUSH_JOBS) {
+    sendJson(res, 429, { ok: false, kind: 'push_queue_full', error: '正在处理的推送任务过多，请稍后重试。' })
+    return
+  }
   const controller = new AbortController()
-  const abort = () => { if (!controller.signal.aborted) controller.abort() }
-  const onReqAborted = () => abort()
-  const onClose = () => { if (res.writableEnded !== true) abort() }
-  if (typeof req.on === 'function') req.on('aborted', onReqAborted)
-  if (typeof res.on === 'function') res.on('close', onClose)
-  const cleanup = () => {
-    if (typeof req.removeListener === 'function') req.removeListener('aborted', onReqAborted)
-    if (typeof res.removeListener === 'function') res.removeListener('close', onClose)
+  const job = { operationId, controller, state: 'running', result: null, cancelRequested: false, createdAt: Date.now(), finishedAt: 0 }
+  pushJobs.set(operationId, job)
+  if (pendingPushCancels.has(operationId)) {
+    pendingPushCancels.delete(operationId)
+    job.cancelRequested = true
+    controller.abort()
   }
   let result
   try {
-    result = await pushProject(body.value || {}, { signal: controller.signal })
-  } finally {
-    cleanup()
+    result = await runPush(input, { signal: controller.signal })
+  } catch (error) {
+    // 没走到可判定的返回点就不能断言远端没变；保留“结果未确认”，由用户刷新核对。
+    const detail = String((error && error.message) || error)
+    console.error('[github-desk] 推送处理异常：' + detail)
+    result = { ok: false, error: '推送处理中断，远端结果未确认；请先刷新仓库核对最新提交，不要立即重试。', kind: 'internal', httpStatus: 500, remoteChanged: null, uncertain: true }
   }
+  result = Object.assign({}, result, { operationId, cancelRequested: job.cancelRequested === true })
+  job.state = 'done'
+  job.result = result
+  job.finishedAt = Date.now()
   if (res.writableEnded === true || res.destroyed === true) return
   const status = result.ok === true ? 200 : (result.httpStatus || (result.canceled === true ? 499 : 500))
   sendJson(res, status, result)
+}
+
+async function handlePushCancel(req, res) {
+  const body = await readJson(req, 4096)
+  if (body.ok !== true) { sendJson(res, 400, { ok: false, error: body.error }); return }
+  const operationId = body.value && body.value.operationId
+  if (!isValidOperationId(operationId)) { sendJson(res, 400, { ok: false, error: '缺少有效的推送请求标识' }); return }
+  pruneExpiredPushJobs()
+  const job = pushJobs.get(operationId)
+  if (!job) {
+    rememberPendingCancel(operationId)
+    sendJson(res, 202, { ok: true, operationId, cancelRequested: true, state: 'pending' })
+    return
+  }
+  if (job.state === 'done') {
+    sendJson(res, 200, { ok: true, operationId, cancelRequested: false, alreadyFinished: true, result: job.result })
+    return
+  }
+  job.cancelRequested = true
+  if (!job.controller.signal.aborted) job.controller.abort()
+  sendJson(res, 202, { ok: true, operationId, cancelRequested: true, state: 'canceling' })
+}
+
+function handlePushStatus(url, res) {
+  const operationId = url.searchParams.get('operationId') || ''
+  if (!isValidOperationId(operationId)) { sendJson(res, 400, { ok: false, error: '缺少有效的推送请求标识' }); return }
+  pruneExpiredPushJobs()
+  const job = pushJobs.get(operationId)
+  if (!job) { sendJson(res, 404, { ok: false, kind: 'unknown_operation', error: '已找不到这次推送的状态，可能服务已重启。请先刷新仓库核对最新提交，不要立即重试。' }); return }
+  if (job.state === 'running') {
+    sendJson(res, 200, { ok: true, operationId, running: true, cancelRequested: job.cancelRequested === true })
+    return
+  }
+  sendJson(res, 200, { ok: true, operationId, running: false, result: job.result })
 }
 
 /**
@@ -873,7 +1230,7 @@ async function inspectProject(input) {
   if (typeof input !== 'string' || input.trim() === '') return { ok: false, error: '请填写本地目录的绝对路径' }
   const dir = input.trim()
   if (dir.length > 4096) return { ok: false, error: '目录路径太长' }
-  if (!isAbsolute(dir)) return { ok: false, error: '请填写本地目录的绝对路径' }
+  if (!isLocalAbsolutePath(dir)) return { ok: false, error: '请填写本机磁盘目录的绝对路径（不支持网络共享 UNC 路径）' }
   let info
   try {
     info = await stat(dir)
@@ -886,13 +1243,18 @@ async function inspectProject(input) {
   try {
     const pkgPath = join(dir, 'package.json')
     const pkgStat = await stat(pkgPath)
-    if (pkgStat.isFile() && pkgStat.size <= MAX_PACKAGE_JSON_BYTES) pkg = JSON.parse(await readFile(pkgPath, 'utf8'))
+    if (pkgStat.isFile() && pkgStat.size <= MAX_PACKAGE_JSON_BYTES) pkg = JSON.parse((await readRegularFileBounded(pkgPath, MAX_PACKAGE_JSON_BYTES)).toString('utf8'))
   } catch (error) {
     pkg = null
   }
   if (pkg && typeof pkg === 'object' && !Array.isArray(pkg)) {
-    project.name = typeof pkg.name === 'string' ? pkg.name.trim().slice(0, 256) : ''
-    project.version = typeof pkg.version === 'string' ? pkg.version.trim().slice(0, 128) : ''
+    const rawName = typeof pkg.name === 'string' ? pkg.name.trim() : ''
+    const rawVersion = typeof pkg.version === 'string' ? pkg.version.trim() : ''
+    if (rawName !== '' && !isValidPackageName(rawName)) project.metaNotice = 'package.json 的 name 不是合法 npm 包名，已忽略这个字段，未交给 AI 委托。'
+    else project.name = rawName
+    if (rawVersion !== '' && !isValidPackageVersion(rawVersion)) {
+      project.metaNotice = (project.metaNotice ? project.metaNotice + ' ' : '') + 'package.json 的 version 不是合法语义化版本号，已忽略这个字段，未交给 AI 委托。'
+    } else project.version = rawVersion
     const keywords = Array.isArray(pkg.keywords) ? pkg.keywords : []
     const names = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']
     let hasDshPeer = false
@@ -1060,6 +1422,17 @@ async function handle(req, res) {
     await handlePush(req, res)
     return
   }
+  if (path === '/github-desk/push-cancel') {
+    if (method !== 'POST') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return }
+    if (!isSameOrigin(req)) { sendJson(res, 403, { ok: false, error: 'cross-origin request rejected' }); return }
+    await handlePushCancel(req, res)
+    return
+  }
+  if (path === '/github-desk/push-status') {
+    if (method !== 'GET' && method !== 'HEAD') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return }
+    handlePushStatus(url, res)
+    return
+  }
   if (path === '/github-desk/inspect') {
     if (method !== 'GET' && method !== 'HEAD') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return }
     await handleInspect(url, res)
@@ -1100,8 +1473,9 @@ export function apply(ctx) {
 }
 
 export const __testing = {
-  collectFiles, guardedHandle, mergeValidatedProfile, saveConfig, readConfig, inspectProject, lookupMarketStatus,
-  isValidRepoPart, isValidBranchName, makeLazyModuleLoader,
-  httpsFetch, isSameOrigin, githubHttpError, retryAfterSeconds, pushProject,
+  collectFiles, guardedHandle, mergeValidatedProfile, saveConfig, readConfig, readConfigDetailed, inspectProject, lookupMarketStatus,
+  isValidRepoPart, isValidBranchName, isLocalAbsolutePath, isValidPackageName, isValidPackageVersion, readRegularFileBounded, makeLazyModuleLoader,
+  httpsFetch, isSameOrigin, githubHttpError, retryAfterSeconds, pushProject, handleStatus, handlePush, handlePushCancel, handlePushStatus,
+  pushJobs, pendingPushCancels,
   setSecretStoreForTests(store) { secretStore = store; tokenCache = null },
 }

@@ -23,7 +23,7 @@
     "CHANGELOG.md"
   ],
   "scripts": {
-    "test": "node --use-system-ca --test test-host-offline.mjs test-secret-store.mjs test-client.mjs test-release-meta.mjs",
+    "test": "node --use-system-ca --test test-host-offline.mjs test-host-push.mjs test-secret-store.mjs test-client.mjs test-release-meta.mjs",
     "release:check": "node --use-system-ca --test test-release-meta.mjs"
   },
   "keywords": [
