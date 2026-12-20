@@ -1,6 +1,6 @@
 {
   "name": "dsh-github-desk",
-  "version": "0.2.1",
+  "version": "0.2.3",
   "private": false,
   "icon": "./assets/icon.webp",
   "license": "MIT",
@@ -11,16 +11,21 @@
     "./client": "./client.js",
     "./package.json": "./package.json"
   },
-  "description": "在 DSH 里管理 GitHub token，用 api.github.com 推本地文件夹、看仓库与提交，并把发布需求交给当前会话的 AI 助手",
+  "description": "在 DSH 输入框工具栏管理 GitHub：本地保存 token、选择和推送仓库，并把发布需求交给当前会话的 AI 助手。",
   "files": [
     "index.js",
     "client.js",
+    "secret-store.js",
     "cordis.patch.yml",
     "README.md",
     "screenshots.json",
     "assets",
     "CHANGELOG.md"
   ],
+  "scripts": {
+    "test": "node --use-system-ca --test test-host-offline.mjs test-secret-store.mjs test-client.mjs test-release-meta.mjs",
+    "release:check": "node --use-system-ca --test test-release-meta.mjs"
+  },
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -38,7 +43,8 @@
     "url": "https://github.com/mymofo/dsh-github-desk/issues"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=20",
+    "dsh": "^0.3.0-rc.4"
   },
   "dsh": {
     "bundle": {

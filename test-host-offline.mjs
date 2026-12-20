@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { Readable } from 'node:stream'
 import { pathToFileURL } from 'node:url'
+import { createSecretStore } from './secret-store.js'
 
 const temp = await mkdtemp(join(tmpdir(), 'github-desk-offline-'))
 const previousHome = process.env.DSH_HOME
@@ -18,6 +19,16 @@ try {
     isValidRepoPart, isValidBranchName, makeLazyModuleLoader,
   } = mod.__testing
   const configPath = join(temp, 'github-desk.json')
+  let unsealCalls = 0
+  const goodStore = createSecretStore({
+    platform: 'win32',
+    run: async (mode, input) => {
+      if (mode === 'seal') return Buffer.from('FIXTURE:' + input, 'utf8').toString('base64')
+      unsealCalls++
+      return Buffer.from(input, 'base64').toString('utf8').replace(/^FIXTURE:/, '')
+    },
+  })
+  mod.__testing.setSecretStoreForTests(goodStore)
 
   // 1. Relative paths must stay POSIX-style with no leading separator even if root has a trailing slash.
   const project = join(temp, 'project')
@@ -82,7 +93,11 @@ try {
   await Promise.all(versions.map((row) => saveConfig(row)))
   const finalConfig = await readConfig()
   assert.ok(versions.some((row) => row.token === finalConfig.token))
-  assert.deepEqual(JSON.parse(await readFile(configPath, 'utf8')), finalConfig)
+  const finalOnDisk = JSON.parse(await readFile(configPath, 'utf8'))
+  assert.equal(typeof finalOnDisk.token, 'undefined', 'new saves never contain a plaintext token field')
+  assert.equal(finalOnDisk.tokenSecret.scheme, 'dpapi-user-v1')
+  assert.equal(JSON.stringify(finalOnDisk).includes(finalConfig.token), false)
+  assert.equal(finalOnDisk.login, finalConfig.login)
   assert.deepEqual((await readdir(temp)).filter((name) => name.endsWith('.tmp')), [])
   console.log('PASS  parallel config saves stay atomic with no temp-file leftovers')
 
@@ -102,6 +117,44 @@ try {
   assert.equal(staleAfterClear.stale, true)
   assert.equal((await readConfig()).token, '')
   console.log('PASS  stale profile validation cannot resurrect or replace a newer token')
+
+  // 3b. A legacy plaintext token is transparently migrated once, then served from the decrypted cache.
+  await writeFile(configPath, JSON.stringify({ token: 'ghp_legacySecret123', login: 'legacy-user', avatar: 'https://a.example/old', avatarData: '' }))
+  const unsealBefore = unsealCalls
+  const migrated = await readConfig()
+  assert.equal(migrated.token, 'ghp_legacySecret123')
+  assert.equal(migrated.login, 'legacy-user')
+  const migratedDisk = await readFile(configPath, 'utf8')
+  assert.equal(migratedDisk.includes('ghp_legacySecret123'), false)
+  assert.equal(JSON.parse(migratedDisk).tokenSecret.scheme, 'dpapi-user-v1')
+  assert.equal(unsealCalls, unsealBefore, 'migration seals the known token without an unnecessary unseal')
+  await readConfig(); await readConfig()
+  assert.equal(unsealCalls, unsealBefore, 'subsequent reads use the in-process decrypted cache')
+  console.log('PASS  legacy plaintext config migrates atomically and reads hit the token cache')
+
+  // 3c. Protector failure degrades to file-only storage without losing or mutating a usable token.
+  const failingStore = createSecretStore({ platform: 'win32', run: async () => { throw new Error('ghp_shouldNotLeak') } })
+  mod.__testing.setSecretStoreForTests(failingStore)
+  const legacyBefore = JSON.stringify({ token: 'ghp_keepMeOnFailure', login: 'fallback', avatar: '', avatarData: '' })
+  await writeFile(configPath, legacyBefore)
+  const fallbackRead = await readConfig()
+  assert.equal(fallbackRead.token, 'ghp_keepMeOnFailure')
+  assert.equal(await readFile(configPath, 'utf8'), legacyBefore, 'failed migration leaves legacy file untouched')
+  await saveConfig({ token: 'ghp_savedWithFallback', login: 'fallback', avatar: '', avatarData: '' })
+  assert.equal(JSON.parse(await readFile(configPath, 'utf8')).token, 'ghp_savedWithFallback')
+  assert.equal((await readConfig()).token, 'ghp_savedWithFallback')
+  assert.match(failingStore.describe(), /额外加密.*登录仍可用/)
+  console.log('PASS  DPAPI failure falls back to file-only without dropping the token')
+
+  // 3d. Clearing the token removes both ciphertext and cached plaintext.
+  mod.__testing.setSecretStoreForTests(goodStore)
+  await saveConfig({ token: 'ghp_toBeCleared', login: 'x', avatar: '', avatarData: '' })
+  await saveConfig({ token: '', login: '', avatar: '', avatarData: '' })
+  const clearedDisk = JSON.parse(await readFile(configPath, 'utf8'))
+  assert.equal(clearedDisk.token, '')
+  assert.equal(Object.hasOwn(clearedDisk, 'tokenSecret'), false)
+  assert.equal((await readConfig()).token, '')
+  console.log('PASS  clearing a token removes both disk secret and in-process cache')
 
   // 4. Unexpected handler errors return a generic 500 instead of leaking details or killing the request.
   const logged = []

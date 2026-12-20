@@ -11,6 +11,9 @@
  *   GET  /github-desk/inspect?dir                 -> 只读项目预检（不访问网络）
  *   GET  /github-desk/market-status?name          -> 只读核对插件市场是否已收录
  *   POST /github-desk/push         body {...}      -> 把本机目录用 Git Data API 提交上去
+ *
+ * 路由准入：整个 /github-desk 前缀显式声明 auth: 'required'，由 DSH WebServer
+ * 在请求进入业务处理器之前验证已登录的 Owner Peer；读接口和写接口都不匿名开放。
  */
 import { readFile, writeFile, readdir, stat, rename, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -19,6 +22,7 @@ import { request as httpsRequest } from 'node:https'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import tls from 'node:tls'
+import { createSecretStore } from './secret-store.js'
 
 export const name = 'github-desk'
 export const inject = ['webServer']
@@ -28,11 +32,15 @@ const CONFIG_PATH = join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'githu
 const MAX_FILE_BYTES = 100 * 1024 * 1024
 const MAX_FILES = 300
 const MAX_PACKAGE_JSON_BYTES = 2 * 1024 * 1024
+const MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+const MAX_AVATAR_BYTES = 512 * 1024
 const SKIP_DIRS = { '.git': true, 'node_modules': true, '.next': true, 'dist': true, 'build': true, '.cache': true }
 const MARKET_LOOKUP_TIMEOUT_MS = 8000
 let configQueue = Promise.resolve()
 let configSaveSeq = 0
 let authMutationSeq = 0
+let secretStore = createSecretStore()
+let tokenCache = null
 
 function isValidRepoPart(value) {
   return typeof value === 'string' && value.length > 0 && value.length <= 100 &&
@@ -68,7 +76,22 @@ function httpsFetch(url, init) {
     const u = new URL(url)
     const headers = Object.assign({}, (init && init.headers) || {})
     const body = init && init.body !== undefined && init.body !== null ? String(init.body) : null
+    const maxBytes = init && Number.isFinite(init.maxBytes) && init.maxBytes > 0 ? init.maxBytes : MAX_RESPONSE_BYTES
     if (body !== null) headers['content-length'] = Buffer.byteLength(body)
+    let settled = false
+    let stopped = false
+    const signal = init && init.signal
+    let onAbort = null
+    const cleanup = () => {
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort)
+      onAbort = null
+    }
+    const fail = (error) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(error)
+    }
     const req = httpsRequest({
       protocol: u.protocol,
       hostname: u.hostname,
@@ -79,9 +102,25 @@ function httpsFetch(url, init) {
       ca: TRUSTED_CAS,
     }, (res) => {
       const chunks = []
-      res.on('data', (c) => chunks.push(c))
-      res.on('error', reject)
+      let total = 0
+      res.on('data', (c) => {
+        if (stopped) return
+        total += c.length
+        if (total > maxBytes) {
+          stopped = true
+          fail(new Error('响应内容超过安全上限'))
+          res.destroy()
+          req.destroy()
+          return
+        }
+        chunks.push(c)
+      })
+      res.on('error', fail)
+      res.on('aborted', () => fail(new Error('响应连接中断')))
       res.on('end', () => {
+        if (settled || stopped) return
+        settled = true
+        cleanup()
         const buffer = Buffer.concat(chunks)
         const status = res.statusCode || 0
         const headerMap = {}
@@ -98,7 +137,23 @@ function httpsFetch(url, init) {
         })
       })
     })
-    req.on('error', reject)
+    req.on('error', fail)
+    if (signal) {
+      if (signal.aborted) {
+        const abortError = new Error('aborted')
+        abortError.name = 'AbortError'
+        req.destroy(abortError)
+        fail(abortError)
+        return
+      }
+      onAbort = () => {
+        const abortError = new Error('aborted')
+        abortError.name = 'AbortError'
+        req.destroy(abortError)
+        fail(abortError)
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
     const timeout = init && init.timeoutMs !== undefined ? init.timeoutMs : 15000
     if (timeout > 0) req.setTimeout(timeout, () => req.destroy(new Error('timeout')))
     if (body !== null) req.write(body)
@@ -117,13 +172,17 @@ function sendJson(res, status, payload) {
   res.end(body)
 }
 
+/** 写请求必须带与 Host 匹配的浏览器 Origin；缺失、opaque 或跨域一律拒绝。 */
 function isSameOrigin(req) {
   const origin = req.headers.origin
-  if (typeof origin !== 'string' || origin === '') return true
+  if (typeof origin !== 'string' || origin === '') return false
   const host = req.headers.host
   if (typeof host !== 'string' || host === '') return false
   try {
-    return new URL(origin).host === host
+    const parsed = new URL(origin)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+    // Origin 只能是 scheme://host[:port]；带路径、用户信息或非规范写法一律不认可。
+    return parsed.origin === origin && parsed.host === host
   } catch (error) {
     return false
   }
@@ -159,19 +218,60 @@ function readJson(req, limitBytes) {
   })
 }
 
-async function readConfig() {
+function profileFields(parsed) {
+  return {
+    login: typeof parsed.login === 'string' ? parsed.login : '',
+    avatar: typeof parsed.avatar === 'string' ? parsed.avatar : '',
+    avatarData: typeof parsed.avatarData === 'string' ? parsed.avatarData : '',
+  }
+}
+
+async function writeConfigFile(payload) {
+  const tmp = CONFIG_PATH + '.' + process.pid + '.' + (++configSaveSeq) + '.tmp'
   try {
-    const text = await readFile(CONFIG_PATH, 'utf8')
-    const parsed = JSON.parse(text)
-    return {
-      token: typeof parsed.token === 'string' ? parsed.token : '',
-      login: typeof parsed.login === 'string' ? parsed.login : '',
-      avatar: typeof parsed.avatar === 'string' ? parsed.avatar : '',
-      avatarData: typeof parsed.avatarData === 'string' ? parsed.avatarData : '',
-    }
+    await writeFile(tmp, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 })
+    await rename(tmp, CONFIG_PATH)
+  } catch (error) {
+    await unlink(tmp).catch(() => {})
+    throw error
+  }
+}
+
+async function readConfig() {
+  let parsed
+  try {
+    parsed = JSON.parse(await readFile(CONFIG_PATH, 'utf8'))
   } catch (error) {
     return { token: '', login: '', avatar: '', avatarData: '' }
   }
+  const profile = profileFields(parsed)
+  const record = parsed.tokenSecret
+  if (record && typeof record === 'object') {
+    if (tokenCache && tokenCache.scheme === record.scheme && tokenCache.data === record.data) {
+      return { token: tokenCache.value, ...profile }
+    }
+    try {
+      const token = await secretStore.unseal(record)
+      tokenCache = { scheme: record.scheme, data: record.data, value: token }
+      return { token, ...profile }
+    } catch (error) {
+      tokenCache = null
+      return { token: '', ...profile }
+    }
+  }
+  const plain = typeof parsed.token === 'string' ? parsed.token : ''
+  if (plain !== '' && secretStore.available()) {
+    try {
+      const sealed = await secretStore.seal(plain)
+      // 迁移时保留凭据字段，去掉明文 token；只有原子写成功后才返回并使用缓存。
+      await writeConfigFile({ ...profile, tokenSecret: sealed })
+      tokenCache = { scheme: sealed.scheme, data: sealed.data, value: plain }
+      return { token: plain, ...profile }
+    } catch (error) {
+      // 加密或写盘失败都不能丢掉仍可用的旧 token；文件保持原样。
+    }
+  }
+  return { token: plain, ...profile }
 }
 
 function withConfigLock(task) {
@@ -181,32 +281,83 @@ function withConfigLock(task) {
 }
 
 async function writeConfig(config) {
-  const normalized = {
-    token: typeof config.token === 'string' ? config.token : '',
+  const token = typeof config.token === 'string' ? config.token : ''
+  const profile = {
     login: typeof config.login === 'string' ? config.login : '',
     avatar: typeof config.avatar === 'string' ? config.avatar : '',
     avatarData: typeof config.avatarData === 'string' ? config.avatarData : '',
   }
-  const tmp = CONFIG_PATH + '.' + process.pid + '.' + (++configSaveSeq) + '.tmp'
-  try {
-    await writeFile(tmp, JSON.stringify(normalized, null, 2), { encoding: 'utf8', mode: 0o600 })
-    await rename(tmp, CONFIG_PATH)
-  } catch (error) {
-    await unlink(tmp).catch(() => {})
-    throw error
+  let sealed = null
+  if (token !== '' && secretStore.available()) {
+    try { sealed = await secretStore.seal(token) } catch (error) { sealed = null }
   }
+  // 系统加密失败时明确降级为仅文件权限保护，绝不把 token 写丢。
+  const payload = sealed ? { ...profile, tokenSecret: sealed } : { ...profile, token }
+  await writeConfigFile(payload)
+  tokenCache = sealed ? { scheme: sealed.scheme, data: sealed.data, value: token } : null
 }
 
 function saveConfig(config) {
   return withConfigLock(() => writeConfig(config))
 }
 
-/** 统一请求：把 GitHub 的 status + message 翻成中文提示。 */
+function retryAfterSeconds(headers) {
+  const retryHeader = String((headers && headers.get && headers.get('retry-after')) || '').trim()
+  if (retryHeader !== '') {
+    const numeric = Number(retryHeader)
+    if (Number.isFinite(numeric) && numeric > 0) return Math.ceil(numeric)
+    const dateMs = Date.parse(retryHeader)
+    if (Number.isFinite(dateMs) && dateMs > Date.now()) return Math.ceil((dateMs - Date.now()) / 1000)
+  }
+  const remaining = String((headers && headers.get && headers.get('x-ratelimit-remaining')) || '')
+  const reset = Number((headers && headers.get && headers.get('x-ratelimit-reset')) || 0)
+  if (remaining === '0' && Number.isFinite(reset) && reset > 0) return Math.max(1, Math.ceil(reset - Date.now() / 1000))
+  return 0
+}
+
+/** 把 GitHub HTTP 错误分成可操作的类别；限流不等于 token 失效，也不能混成权限不足。 */
+function githubHttpError(status, data, text, headers) {
+  const message = data && typeof data.message === 'string' ? data.message : String(text || '').slice(0, 200)
+  const suffix = message !== '' ? ' — ' + message : ''
+  if (status === 401) {
+    return { ok: false, code: status, kind: 'auth', error: 'GitHub token 无效或已过期。请在「更换 token」重新登录后再点推送。' + suffix }
+  }
+  if (status === 403 || status === 429) {
+    const lower = message.toLowerCase()
+    const rateMessage = lower.includes('rate limit') || lower.includes('abuse detection') || lower.includes('secondary rate')
+    const retryAfter = retryAfterSeconds(headers)
+    if (status === 429 || rateMessage || retryAfter > 0) {
+      const wait = retryAfter > 0 ? '请等待约 ' + (retryAfter >= 60 ? Math.ceil(retryAfter / 60) + ' 分钟' : retryAfter + ' 秒') + '再试' : '请稍等几分钟再试'
+      return { ok: false, code: status, kind: 'rate_limit', retryAfter, error: 'GitHub 请求被限流（不是 token 失效）。' + wait + '，本次不会自动循环重试。' + suffix }
+    }
+    return { ok: false, code: status, kind: 'permission', error: 'token 权限不足或无权访问该仓库。请确认 token 已获得目标仓库的 Contents: Read and write 权限，并允许访问该仓库。' + suffix }
+  }
+  if (status === 404) {
+    return { ok: false, code: status, kind: 'not_found', error: '仓库不存在，或 token 没有这个仓库的权限。请确认仓库名和 token 的仓库访问范围。' + suffix }
+  }
+  if (status === 409) {
+    return { ok: false, code: status, kind: 'empty_repository', error: '仓库还是空的（没有任何 commit）' + suffix }
+  }
+  if (status === 422) {
+    const lower = message.toLowerCase()
+    if (lower.includes('reference already exists') || lower.includes('reference does not exist') || lower.includes('fast forward')) {
+      return { ok: false, code: status, kind: 'branch_conflict', error: '目标分支已存在或发生并发更新，请刷新后重试。已上传的 blob/tree 不受影响，没有修改远端分支。' + suffix }
+    }
+    return { ok: false, code: status, kind: 'unprocessable', error: '参数不合法（常见：分支已存在、或 tree 里有无效条目）' + suffix }
+  }
+  if (status >= 500) {
+    return { ok: false, code: status, kind: 'server', error: 'GitHub 服务暂时异常（HTTP ' + status + '），请稍后重试。' + suffix }
+  }
+  return { ok: false, code: status, kind: 'http', error: (message || 'GitHub 请求失败（HTTP ' + status + '）') }
+}
+
+/** 统一请求：保留状态/错误类别，取消、超时和限流互不混淆。 */
 async function gh(path, options) {
   const opts = options || {}
   const config = await readConfig()
   const token = opts.token !== undefined ? opts.token : config.token
-  if (token === '') return { ok: false, code: 401, error: '还没填 GitHub token' }
+  if (opts.signal && opts.signal.aborted) return { ok: false, code: 0, kind: 'canceled', canceled: true, error: '请求已取消' }
+  if (token === '') return { ok: false, code: 401, kind: 'auth', error: '还没填 GitHub token' }
   let res
   try {
     res = await httpsFetch(API + path, {
@@ -220,10 +371,14 @@ async function gh(path, options) {
       },
       body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
       timeoutMs: opts.timeoutMs || 15000,
+      signal: opts.signal,
     })
   } catch (error) {
     const raw = String((error && error.message) || error)
-    return { ok: false, code: 0, error: '连不上 api.github.com：' + (raw === 'timeout' ? '请求超时' : raw) }
+    if ((error && error.name === 'AbortError') || raw === 'aborted') return { ok: false, code: 0, kind: 'canceled', canceled: true, error: '请求已取消' }
+    if (raw.includes('响应内容超过安全上限')) return { ok: false, code: 0, kind: 'response_too_large', error: 'GitHub 返回内容超过安全上限，已中止读取' }
+    if (raw === 'timeout' || (error && error.code === 'ETIMEDOUT')) return { ok: false, code: 0, kind: 'timeout', error: '连不上 api.github.com：请求超时' }
+    return { ok: false, code: 0, kind: 'network', error: '连不上 api.github.com：' + raw }
   }
   const text = await res.text()
   let data = null
@@ -231,15 +386,7 @@ async function gh(path, options) {
     try { data = JSON.parse(text) } catch (error) { data = null }
   }
   if (res.ok === true) return { ok: true, data }
-  const message = data && typeof data.message === 'string' ? data.message : text.slice(0, 200)
-  const hint = {
-    401: 'token 无效或已过期，请重新生成',
-    403: '权限不足或触发限流：token 需要 Contents: Read and write',
-    404: '仓库/分支不存在，或 token 没有这个仓库的权限',
-    409: '仓库还是空的（没有任何 commit）',
-    422: '参数不合法（常见：分支已存在、或 tree 里有无效条目）',
-  }[res.status]
-  return { ok: false, code: res.status, error: (hint ? hint + ' — ' : '') + message }
+  return githubHttpError(res.status, data, text, res.headers)
 }
 
 /** 递归收集目录里的文件（跳过 .git/node_modules 等，超过 100MB 的跳过并记下）。 */
@@ -298,7 +445,7 @@ async function collectFiles(root, maxFiles) {
 async function fetchAvatarData(url) {
   if (typeof url !== 'string' || url === '') return ''
   try {
-    const res = await httpsFetch(url, { headers: { 'User-Agent': 'dsh-github-desk' }, timeoutMs: 8000 })
+    const res = await httpsFetch(url, { headers: { 'User-Agent': 'dsh-github-desk' }, timeoutMs: 8000, maxBytes: MAX_AVATAR_BYTES })
     if (!res.ok) return ''
     const rawType = String(res.headers.get('content-type') || 'image/png').split(';')[0].trim().toLowerCase()
     const type = /^image\/[a-z0-9.+-]+$/.test(rawType) ? rawType : 'image/png'
@@ -330,8 +477,9 @@ async function mergeValidatedProfile(snapshotToken, profile) {
 
 async function handleStatus(res) {
   const config = await readConfig()
+  const storageNote = secretStore.describe()
   if (config.token === '') {
-    sendJson(res, 200, { ok: true, hasToken: false, login: '', avatar: '', avatarData: '', tokenValid: false, tokenError: null, configPath: CONFIG_PATH })
+    sendJson(res, 200, { ok: true, hasToken: false, login: '', avatar: '', avatarData: '', tokenValid: false, tokenError: null, configPath: CONFIG_PATH, storageNote })
     return
   }
   const me = await gh('/user', { token: config.token })
@@ -346,9 +494,9 @@ async function handleStatus(res) {
     if (saved.stale === true) {
       const current = saved.current
       if (current.token === '') {
-        sendJson(res, 200, { ok: true, hasToken: false, login: '', avatar: '', avatarData: '', tokenValid: false, tokenError: null, configPath: CONFIG_PATH })
+        sendJson(res, 200, { ok: true, hasToken: false, login: '', avatar: '', avatarData: '', tokenValid: false, tokenError: null, configPath: CONFIG_PATH, storageNote })
       } else {
-        sendJson(res, 200, { ok: true, hasToken: true, login: current.login, avatar: current.avatar, avatarData: current.avatarData, tokenValid: false, tokenError: '登录状态刚刚发生变化，请刷新后重试', configPath: CONFIG_PATH })
+        sendJson(res, 200, { ok: true, hasToken: true, login: current.login, avatar: current.avatar, avatarData: current.avatarData, tokenValid: false, tokenError: '登录状态刚刚发生变化，请刷新后重试', configPath: CONFIG_PATH, storageNote })
       }
       return
     }
@@ -362,6 +510,7 @@ async function handleStatus(res) {
       tokenValid: true,
       tokenError: null,
       configPath: CONFIG_PATH,
+      storageNote,
     })
     return
   }
@@ -375,6 +524,7 @@ async function handleStatus(res) {
     tokenValid: false,
     tokenError: me.error,
     configPath: CONFIG_PATH,
+    storageNote,
   })
 }
 
@@ -475,191 +625,244 @@ async function handleCommits(url, res) {
   })
 }
 
-/** 推送：blob -> tree(base_tree) -> commit(parents) -> 更新 ref。分支不存在时从默认分支创建。 */
-async function handlePush(req, res) {
-  const body = await readJson(req, 256 * 1024)
-  if (body.ok !== true) { sendJson(res, 400, { ok: false, error: body.error }); return }
-  const input = body.value || {}
+/**
+ * 推送：先完成全部 blob，再建 tree/commit，最后一次性移动远端分支。
+ * 非空仓库的新分支只在最后创建；任何文件失败都不动分支。空仓库没有 Git Data API 的父提交，
+ * 只能用 Contents API 写首个文件引导（这是唯一可能留下部分结果的阶段，会明确标识）。
+ */
+async function pushProject(input, options) {
+  const opts = options || {}
+  const callGh = opts.gh || gh
+  const signal = opts.signal
+  let plannedFiles = 0
   const owner = typeof input.owner === 'string' ? input.owner : ''
   const repo = typeof input.repo === 'string' ? input.repo : ''
   const branch = typeof input.branch === 'string' && input.branch !== '' ? input.branch : 'main'
   const dir = typeof input.dir === 'string' ? input.dir : ''
   const message = typeof input.message === 'string' && input.message.trim() !== '' ? input.message.trim() : 'update from dsh-github-desk'
-  if (owner === '' || repo === '' || dir === '') {
-    sendJson(res, 400, { ok: false, error: '需要 owner、repo 和本地目录 dir' })
-    return
-  }
-  if (!isValidRepoPart(owner) || !isValidRepoPart(repo)) {
-    sendJson(res, 400, { ok: false, error: 'owner 或 repo 名称不合法' })
-    return
-  }
-  if (!isValidBranchName(branch)) {
-    sendJson(res, 400, { ok: false, error: '分支名不合法：不能包含 ..、控制字符、空格或 Git 禁止的符号，也不能以 / 或 .lock 结尾' })
-    return
-  }
-  if (message.length > 2000) {
-    sendJson(res, 400, { ok: false, error: '提交说明太长（最多 2000 个字符）' })
-    return
-  }
+  const fail = (error, extra) => Object.assign({ ok: false, error, remoteChanged: false, completedFiles: 0, totalFiles: plannedFiles }, extra || {})
+  const badRequest = (error) => fail(error, { httpStatus: 400 })
+  const canceled = (extra) => fail('推送已取消。', Object.assign({ canceled: true, kind: 'canceled' }, extra || {}))
+  if (owner === '' || repo === '' || dir === '') return badRequest('需要 owner、repo 和本地目录 dir')
+  if (!isValidRepoPart(owner) || !isValidRepoPart(repo)) return badRequest('owner 或 repo 名称不合法')
+  if (!isValidBranchName(branch)) return badRequest('分支名不合法：不能包含 ..、控制字符、空格或 Git 禁止的符号，也不能以 / 或 .lock 结尾')
+  if (message.length > 2000) return badRequest('提交说明太长（最多 2000 个字符）')
+  if (signal && signal.aborted) return canceled({ error: '推送已取消，尚未修改远端。' })
   let dirInfo = null
   try { dirInfo = await stat(dir) } catch (error) { dirInfo = null }
-  if (dirInfo === null) { sendJson(res, 400, { ok: false, error: '本地目录不存在：' + dir }); return }
-  if (dirInfo.isDirectory() !== true) { sendJson(res, 400, { ok: false, error: '本地路径不是目录：' + dir }); return }
+  if (dirInfo === null) return badRequest('本地目录不存在：' + dir)
+  if (dirInfo.isDirectory() !== true) return badRequest('本地路径不是目录：' + dir)
   const collected = await collectFiles(dir, MAX_FILES)
-  if (collected.files.length === 0) { sendJson(res, 400, { ok: false, error: '目录里没有可提交的文件（可能全是 node_modules / 空目录）' }); return }
+  const files = collected.files
+  plannedFiles = files.length
+  const excluded = collected.skipped
+  if (files.length === 0) return badRequest('目录里没有可提交的文件（可能全是 node_modules / 空目录）')
 
   const base = '/repos/' + owner + '/' + repo
   const encodePath = (name) => name.split('/').map(encodeURIComponent).join('/')
   const headPath = base + '/git/ref/heads/' + encodePath(branch)
-  const head = await gh(headPath)
+  const refPath = base + '/git/refs/heads/' + encodePath(branch)
+  const success = (sha) => ({
+    ok: true, complete: true, partial: false, remoteChanged: true,
+    owner, repo, branch, sha, files: files.length, completedFiles: files.length, totalFiles: files.length, skipped: excluded,
+    url: 'https://github.com/' + owner + '/' + repo + '/commit/' + sha,
+  })
+  const ghFailed = (stage, result, extra) => {
+    if (result && result.canceled) return canceled(extra)
+    return fail(stage + '：' + ((result && result.error) || '未知错误'), Object.assign({
+      kind: result && result.kind, retryAfter: result && result.retryAfter,
+    }, extra || {}))
+  }
+
+  const head = await callGh(headPath, { signal })
+  if (!head.ok && head.canceled) return canceled({ error: '推送已取消，尚未修改远端。' })
   let parentSha = null
   let baseTree = null
-  let headOk = head.ok === true
   let isEmpty = false
+  let newBranch = false
   let emptyRepoDefaultBranch = ''
-  if (headOk === true) {
+  if (head.ok === true) {
     parentSha = head.data.object.sha
-    const commit = await gh(base + '/git/commits/' + parentSha)
-    if (commit.ok !== true) { sendJson(res, 500, { ok: false, error: '读取分支最新 commit 失败：' + commit.error }); return }
+    const commit = await callGh(base + '/git/commits/' + parentSha, { signal })
+    if (commit.ok !== true) return ghFailed('读取分支最新 commit 失败', commit)
     baseTree = commit.data.tree.sha
   } else if (head.code === 409 || head.code === 404) {
-    const info = await gh(base)
-    if (info.ok !== true) { sendJson(res, 500, { ok: false, error: '读取仓库失败：' + info.error }); return }
+    const info = await callGh(base, { signal })
+    if (info.ok !== true) return ghFailed('读取仓库失败', info)
     isEmpty = info.data.size === 0
     if (isEmpty === true && typeof info.data.default_branch === 'string') emptyRepoDefaultBranch = info.data.default_branch
     if (!isEmpty) {
-      // 非空仓库只是目标分支还不存在：从默认分支的 head 建一个新分支。
       const defaultBranch = typeof info.data.default_branch === 'string' ? info.data.default_branch : ''
-      if (defaultBranch === '') { sendJson(res, 500, { ok: false, error: '分支不存在，而且仓库没有默认分支：' + branch }); return }
-      const def = await gh(base + '/git/ref/heads/' + encodePath(defaultBranch))
-      if (def.ok !== true) { sendJson(res, 500, { ok: false, error: '读取默认分支 ' + defaultBranch + ' 失败：' + def.error }); return }
-      let useSha = def.data.object.sha
-      let branchReady = false
-      const created = await gh(base + '/git/refs', { method: 'POST', body: { ref: 'refs/heads/' + branch, sha: useSha } })
-      if (created.ok === true) branchReady = true
-      if (branchReady !== true && created.code === 422) {
-        // 可能是并发创建：再读一次，存在就接着用。
-        const retry = await gh(headPath)
-        if (retry.ok === true) { useSha = retry.data.object.sha; branchReady = true }
-      }
-      if (branchReady !== true) { sendJson(res, 500, { ok: false, error: '分支不存在，创建分支失败：' + created.error }); return }
-      parentSha = useSha
-      const parent = await gh(base + '/git/commits/' + parentSha)
-      if (parent.ok !== true) { sendJson(res, 500, { ok: false, error: '读取默认分支 ' + defaultBranch + ' 的最新 commit 失败：' + parent.error }); return }
+      if (defaultBranch === '') return fail('分支不存在，而且仓库没有默认分支：' + branch)
+      const def = await callGh(base + '/git/ref/heads/' + encodePath(defaultBranch), { signal })
+      if (def.ok !== true) return ghFailed('读取默认分支 ' + defaultBranch + ' 失败', def)
+      parentSha = def.data.object.sha
+      const parent = await callGh(base + '/git/commits/' + parentSha, { signal })
+      if (parent.ok !== true) return ghFailed('读取默认分支 ' + defaultBranch + ' 的最新 commit 失败', parent)
       baseTree = parent.data.tree.sha
-      headOk = true
+      newBranch = true // 延迟到最后创建：上传中途失败时不留下空分支或部分提交。
     }
   } else {
-    sendJson(res, 500, { ok: false, error: '读取分支失败：' + head.error })
-    return
+    return ghFailed('读取分支失败', head)
   }
 
-  // 空仓库（还没有任何 commit）时 GitHub 的 Git Data API 一律回 409「Git Repository is empty」，
-  // blob / tree / commit 都做不了。先用 Contents API 放第一个文件把分支建出来，再走正常的 tree 流程。
-  if (headOk !== true) {
-    const first = collected.files[0]
+  let remaining = files
+  let bootstrap = null
+  if (isEmpty === true) {
+    const first = files[0]
     let bytes = null
     try { bytes = await readFile(first.abs) } catch (error) { bytes = null }
-    if (bytes === null) {
-      sendJson(res, 500, { ok: false, error: '仓库是空的，且第一个文件读不到：' + first.path })
-      return
-    }
+    if (bytes === null) return fail('仓库是空的，且第一个文件读不到：' + first.path)
+    if (signal && signal.aborted) return canceled({ error: '推送已取消，尚未修改远端。' })
     const putPath = base + '/contents/' + encodePath(first.path)
     const encoded = bytes.toString('base64')
-    let put = await gh(putPath, { method: 'PUT', body: { message, content: encoded, branch }, timeoutMs: 180000 })
+    let put = await callGh(putPath, { method: 'PUT', body: { message, content: encoded, branch }, timeoutMs: 180000, signal })
+    if (put.canceled) return canceled({ error: '推送已取消；空仓库的初始提交可能已写入，但未收到确认。请先刷新仓库确认，再决定是否重试。', uncertain: true })
     // 只在目标就是默认分支时才兼容“省略 branch”的回退，避免把内容误推到默认分支。
     if (put.ok !== true && put.code === 422 && emptyRepoDefaultBranch !== '' && branch === emptyRepoDefaultBranch) {
-      put = await gh(putPath, { method: 'PUT', body: { message, content: encoded }, timeoutMs: 180000 })
+      put = await callGh(putPath, { method: 'PUT', body: { message, content: encoded }, timeoutMs: 180000, signal })
+      if (put.canceled) return canceled({ error: '推送已取消；空仓库的初始提交可能已写入，但未收到确认。请先刷新仓库确认，再决定是否重试。', uncertain: true })
     }
     if (put.ok !== true) {
-      sendJson(res, 500, { ok: false, error: '仓库是空的，先建初始提交也失败了：' + put.error })
-      return
+      const uncertain = put.kind === 'network' || put.kind === 'timeout' || put.kind === 'response_too_large'
+      return ghFailed('仓库是空的，先建初始提交也失败了', put, uncertain
+        ? { uncertain: true, error: '仓库是空的，初始提交的结果未确认（' + put.error + '）。请先刷新仓库：若已有首个文件，重试会补齐其余文件。' }
+        : {})
     }
-    const again = await gh(headPath)
+    const again = await callGh(headPath, { signal })
     if (again.ok !== true) {
-      sendJson(res, 500, { ok: false, error: '初始提交建好了但读不到分支：' + again.error })
-      return
+      const partialInfo = { files: [first.path], commit: (put.data && put.data.commit && put.data.commit.sha) || null }
+      const partial = { partial: true, remoteChanged: true, completedFiles: 1, ...partialInfo }
+      if (again.canceled) return canceled({ error: '推送已取消；空仓库的初始文件已提交，但尚未完成其余文件，请重试补齐。', ...partial })
+      return ghFailed('仓库是空的，初始文件已提交，但读取新分支失败（远端已有首个文件，可重试补齐其余文件）', again, partial)
     }
     parentSha = again.data.object.sha
-    const boot = await gh(base + '/git/commits/' + parentSha)
-    if (boot.ok !== true) { sendJson(res, 500, { ok: false, error: '初始提交建好了但读不到它的 tree：' + boot.error }); return }
+    const boot = await callGh(base + '/git/commits/' + parentSha, { signal })
+    if (boot.ok !== true) {
+      const partialInfo = { files: [first.path], commit: parentSha }
+      const partial = { partial: true, remoteChanged: true, completedFiles: 1, ...partialInfo }
+      if (boot.canceled) return canceled({ error: '推送已取消；空仓库的初始文件已提交，但尚未完成其余文件，请重试补齐。', ...partial })
+      return ghFailed('仓库是空的，初始文件已提交，但读取它的 tree 失败（远端已有首个文件，可重试补齐其余文件）', boot, partial)
+    }
     baseTree = boot.data.tree.sha
-    headOk = true
+    bootstrap = { path: first.path, commit: parentSha }
+    remaining = files.slice(1)
+    if (remaining.length === 0) return success(parentSha)
   }
 
   const entries = []
   const failed = []
   let cursor = 0
-  while (cursor < collected.files.length) {
+  while (cursor < remaining.length) {
+    if (signal && signal.aborted) {
+      return canceled(bootstrap
+        ? { error: '推送已取消；空仓库的初始文件已提交，其余文件尚未上传，请重试补齐。', skipped: excluded, partial: true, remoteChanged: true, completedFiles: 1, files: [bootstrap.path], commit: bootstrap.commit }
+        : { error: '推送已取消，远端分支尚未修改。', skipped: excluded })
+    }
     // 最多 8 个一并发，且一批原始字节不超过 32MB；大文件单独顺序上传，避免 base64 峰值爆内存。
     const slice = []
     let batchBytes = 0
-    while (cursor < collected.files.length && slice.length < 8) {
-      const candidate = collected.files[cursor]
+    while (cursor < remaining.length && slice.length < 8) {
+      const candidate = remaining[cursor]
       if (slice.length > 0 && batchBytes + candidate.size > 32 * 1024 * 1024) break
       slice.push(candidate)
       batchBytes += candidate.size
       cursor++
     }
     const results = await Promise.all(slice.map(async (file) => {
+      if (signal && signal.aborted) return { file, error: '请求已取消', canceled: true, kind: 'canceled' }
       let content
-      try { content = await readFile(file.abs) } catch (error) { return { file, error: '读不到文件' } }
-      const blob = await gh(base + '/git/blobs', {
+      try { content = await readFile(file.abs) } catch (error) { return { file, error: '读不到文件', kind: 'read_failed' } }
+      const blob = await callGh(base + '/git/blobs', {
         method: 'POST',
         body: { content: content.toString('base64'), encoding: 'base64' },
         timeoutMs: 180000,
+        signal,
       })
-      if (blob.ok !== true) return { file, error: blob.error }
+      if (blob.ok !== true) return { file, error: blob.error || '上传失败', canceled: blob.canceled === true, kind: blob.kind || 'upload_failed', retryAfter: blob.retryAfter }
       return { file, sha: blob.data.sha }
     }))
+    let batchFailed = false
     for (const row of results) {
-      if (row.error !== undefined) { failed.push({ path: row.file.path, reason: row.error }); continue }
+      if (row.error !== undefined) {
+        failed.push({ path: row.file.path, reason: row.error, kind: row.kind, retryAfter: row.retryAfter, canceled: row.canceled === true })
+        batchFailed = true
+        continue
+      }
       entries.push({ path: row.file.path, mode: '100644', type: 'blob', sha: row.sha })
     }
+    if (batchFailed) break
   }
-  if (entries.length === 0) {
-    sendJson(res, 500, {
-      ok: false,
-      error: '所有文件都上传失败了' + (failed.length > 0 ? '：' + failed[0].path + ' → ' + failed[0].reason : ''),
-      failed,
-    })
-    return
+  if (failed.length > 0) {
+    const first = failed[0]
+    const info = { failed, kind: first.kind || 'upload_failed', retryAfter: first.retryAfter, filesUploaded: entries.length, skipped: excluded }
+    if (bootstrap) Object.assign(info, { partial: true, remoteChanged: true, completedFiles: 1, commit: bootstrap.commit })
+    const outcome = bootstrap ? '空仓库的首个文件已提交，但其余文件未完成；请处理后重试补齐。' : '远端分支没有修改，请处理后重试。'
+    if (first.canceled && failed.every((row) => row.canceled)) return canceled(Object.assign({ error: '推送已取消；' + (bootstrap ? '空仓库的初始文件已提交，其余文件尚未上传。' : '远端分支尚未修改。') }, info))
+    return fail('上传中断：' + failed.length + ' 个文件未上传，首个是 ' + first.path + ' → ' + first.reason + '。' + outcome, info)
   }
+  if (entries.length === 0) return fail('没有可写入 Git tree 的文件', { failed, skipped: excluded })
 
-  const tree = await gh(base + '/git/trees', {
+  const tree = await callGh(base + '/git/trees', {
     method: 'POST',
-    body: baseTree === null ? { tree: entries } : { base_tree: baseTree, tree: entries },
+    body: { base_tree: baseTree, tree: entries },
+    signal,
   })
-  if (tree.ok !== true) { sendJson(res, 500, { ok: false, error: '建 tree 失败：' + tree.error, failed }); return }
-
-  const commitBody = { message, tree: tree.data.sha }
-  if (parentSha !== null) commitBody.parents = [parentSha]
-  const commit = await gh(base + '/git/commits', { method: 'POST', body: commitBody })
-  if (commit.ok !== true) { sendJson(res, 500, { ok: false, error: '建 commit 失败：' + commit.error, failed }); return }
-
-  const refPath = base + '/git/refs/heads/' + encodePath(branch)
-  const ref = parentSha === null
-    ? await gh(base + '/git/refs', { method: 'POST', body: { ref: 'refs/heads/' + branch, sha: commit.data.sha } })
-    : await gh(refPath, { method: 'PATCH', body: { sha: commit.data.sha, force: false } })
-  if (ref.ok !== true) {
-    sendJson(res, 500, {
-      ok: false,
-      error: '提交已建好但更新分支失败：' + ref.error + '（可用 commit ' + commit.data.sha + ' 手动处理）',
-      failed,
-    })
-    return
+  if (tree.ok !== true) {
+    return ghFailed(bootstrap ? '空仓库的初始文件已提交，但建 tree 失败（远端已有首个文件，可重试补齐其余文件）' : '建 tree 失败', tree, Object.assign({ filesUploaded: entries.length, skipped: excluded }, bootstrap ? { partial: true, remoteChanged: true, completedFiles: 1, commit: bootstrap.commit } : {}))
+  }
+  const commitBody = { message, tree: tree.data.sha, parents: [parentSha] }
+  const commit = await callGh(base + '/git/commits', { method: 'POST', body: commitBody, signal })
+  if (commit.ok !== true) {
+    return ghFailed(bootstrap ? '空仓库的初始文件已提交，但建 commit 失败（远端已有首个文件，可重试补齐其余文件）' : '建 commit 失败', commit, Object.assign({ filesUploaded: entries.length, skipped: excluded }, bootstrap ? { partial: true, remoteChanged: true, completedFiles: 1, commit: bootstrap.commit } : {}))
   }
 
-  sendJson(res, 200, {
-    ok: true,
-    owner,
-    repo,
-    branch,
-    sha: commit.data.sha,
-    files: entries.length,
-    skipped: collected.skipped.concat(failed),
-    url: 'https://github.com/' + owner + '/' + repo + '/commit/' + commit.data.sha,
-  })
+  let ref
+  if (newBranch === true) {
+    ref = await callGh(base + '/git/refs', { method: 'POST', body: { ref: 'refs/heads/' + branch, sha: commit.data.sha }, signal })
+    if (ref.ok !== true && ref.code === 422) {
+      // 只接管“并发创建但还指向原来的父提交”的安全快进；别人已经推进的分支绝不覆盖。
+      const current = await callGh(headPath, { signal })
+      if (current.ok === true && current.data.object.sha === parentSha) {
+        ref = await callGh(refPath, { method: 'PATCH', body: { sha: commit.data.sha, force: false }, signal })
+      }
+    }
+  } else {
+    ref = await callGh(refPath, { method: 'PATCH', body: { sha: commit.data.sha, force: false }, signal })
+  }
+  if (ref.ok !== true) {
+    const detail = commit.data.sha
+    const info = { kind: ref.kind || 'ref_failed', retryAfter: ref.retryAfter, commit: detail, filesUploaded: entries.length, skipped: excluded }
+    if (bootstrap) Object.assign(info, { partial: true, remoteChanged: true, completedFiles: 1 })
+    if (ref.canceled) return canceled(Object.assign({ error: '推送已取消。已上传的文件未写入远端分支（临时 commit ' + detail + ' 未挂到分支），远端分支保持推送前状态。' }, bootstrap ? { partial: true, remoteChanged: true, completedFiles: 1, commit: bootstrap.commit, files: files.map((file) => file.path) } : { commit: detail, filesUploaded: entries.length }))
+    if (ref.code === 422) return fail('远端分支在推送期间出现了新提交，本次没有覆盖它。请刷新后重试（新 commit ' + detail + ' 未挂到分支）。', info)
+    return fail('文件已上传并生成临时 commit，但更新远端分支失败：' + ref.error + '（commit ' + detail + '；' + (bootstrap ? '远端仍只有空仓库引导提交的首个文件' : '远端分支未改变') + '，可重试推送）', info)
+  }
+  return success(commit.data.sha)
+}
+
+async function handlePush(req, res) {
+  const body = await readJson(req, 256 * 1024)
+  if (body.ok !== true) { sendJson(res, 400, { ok: false, error: body.error }); return }
+  const controller = new AbortController()
+  const abort = () => { if (!controller.signal.aborted) controller.abort() }
+  const onReqAborted = () => abort()
+  const onClose = () => { if (res.writableEnded !== true) abort() }
+  if (typeof req.on === 'function') req.on('aborted', onReqAborted)
+  if (typeof res.on === 'function') res.on('close', onClose)
+  const cleanup = () => {
+    if (typeof req.removeListener === 'function') req.removeListener('aborted', onReqAborted)
+    if (typeof res.removeListener === 'function') res.removeListener('close', onClose)
+  }
+  let result
+  try {
+    result = await pushProject(body.value || {}, { signal: controller.signal })
+  } finally {
+    cleanup()
+  }
+  if (res.writableEnded === true || res.destroyed === true) return
+  const status = result.ok === true ? 200 : (result.httpStatus || (result.canceled === true ? 499 : 500))
+  sendJson(res, status, result)
 }
 
 /**
@@ -886,7 +1089,12 @@ async function guardedHandle(req, res) {
 
 export function apply(ctx) {
   ctx.effect(() => {
-    const dispose = ctx.webServer.register({ kind: 'prefix', path: '/github-desk', handler: guardedHandle })
+    const dispose = ctx.webServer.register({
+      kind: 'prefix',
+      path: '/github-desk',
+      handler: guardedHandle,
+      auth: 'required',
+    })
     return () => { if (typeof dispose === 'function') dispose() }
   }, 'github-desk: routes')
 }
@@ -894,4 +1102,6 @@ export function apply(ctx) {
 export const __testing = {
   collectFiles, guardedHandle, mergeValidatedProfile, saveConfig, readConfig, inspectProject, lookupMarketStatus,
   isValidRepoPart, isValidBranchName, makeLazyModuleLoader,
+  httpsFetch, isSameOrigin, githubHttpError, retryAfterSeconds, pushProject,
+  setSecretStoreForTests(store) { secretStore = store; tokenCache = null },
 }
