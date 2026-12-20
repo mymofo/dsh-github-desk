@@ -356,6 +356,18 @@ window.__ModuleLoader__.load({
         '2. 对首次使用的用户不要假设我懂命令、2FA、PAT 或 PR：先解释每一步的目的，再给可照做的操作；失败时说明可能原因和最小修复办法，不要盲目重试或绕过权限，也不要在我确认前声称成功。',
         '3. 凡是需要登录、密码、OTP、访问令牌或组织授权的操作，都由我本人在浏览器或本机终端完成；不要让我把密码、OTP、token 发到对话里，也不要写入项目文件、提交、日志或命令参数。'
       )
+      if (scopes.indexOf('github') >= 0) {
+        lines.push(
+          '',
+          'GitHub 发布（新用户逐项引导）：',
+          '1. 先用通俗中文说明本地仓库到 GitHub 仓库的现状：远端仓库、默认分支和目标分支、工作区是否有未提交改动、待推送提交，以及是否涉及敏感文件。不要假设工作台登录就是系统 Git 登录。',
+          '2. 解释两种连接不是一回事：GitHub 工作台的「已连接」只说明插件保存的 GitHub token 可用，不代表系统 Git 已登录。工作台 token 只用于插件调用 GitHub API，不会自动保存到 Git Credential Manager（GCM）。',
+          '3. 需要把本机代码推到已连接的 GitHub 仓库时，首选工作台的手动推送：引导我打开「GitHub 工作台 → 手动推送」，填写项目目录后点击「推送到 GitHub」；工作台通过 API 提交文件，不使用系统 Git。也可以使用工作台已提供的 API。成功后说明 commit、分支和工作台回执。',
+          '4. 不要执行 `git push`、`git pull`、`git fetch`、`git clone` 等可能调用系统 Git 凭据助手的命令，也不要为了本任务让我重新登录 GitHub。Windows 上 Git Credential Manager（GCM）弹出“Connect to GitHub / Sign in”是系统 Git 在要求登录，不是工作台失效。不要把工作台 token 写入或配置到 Git 凭据、remote URL、命令行参数、环境变量或 credential helper，也不要自动启动浏览器/设备登录弹窗。',
+          '5. 只有当我明确要求改用系统 Git 命令行时：先说明系统 Git 需要单独认证，由我本人决定是否在终端或 GCM 官方入口登录，AI 不代填令牌、不替我点击登录；登录完成后由我明确确认，才可由我执行普通 git 命令。一次授权不自动扩展为全部 Git 操作。',
+          '6. 遇到登录弹窗、权限不足、推送被拒或非快进分支：先停下来，不要反复重试或绕过权限。用通俗中文区分是工作台 token 失效、系统 Git 未登录、仓库权限不足还是分支保护，再给最小修复步骤；未经我确认不要声称推送成功。'
+        )
+      }
       if (scopes.indexOf('npm') >= 0) lines.push(
         '',
         'npm 发布（新用户逐项引导）：',
@@ -1140,7 +1152,7 @@ window.__ModuleLoader__.load({
           h('svg', { width: 13, height: 13, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', style: { flex: '0 0 auto', marginTop: 2 } },
             h('path', { d: 'M12 3 5 6v5c0 4.4 2.9 8 7 10 4.1-2 7-5.6 7-10V6l-7-3Z' }),
             h('path', { d: 'm9 12 2.2 2.2L15.5 10' })),
-          h('span', null, h('b', null, '先审查，再执行。 '), '新手上路先跟着 AI 的步骤做；npm 正式发布前仍需你确认。' + (allowed.indexOf('market') >= 0 ? '已上架插件不会重复申请上架。' : '市场上架由维护者审核。'))))
+          h('span', null, h('b', null, '先审查，再执行。 '), '新手上路先跟着 AI 的步骤做；GitHub 推送走工作台的手动推送，不会调用系统 Git，也不会弹出 Git 登录。npm 正式发布前仍需你确认。' + (allowed.indexOf('market') >= 0 ? '已上架插件不会重复申请上架。' : '市场上架由维护者审核。'))))
 
         if (hint !== '') out.push(h('div', { key: 'assist-hint', className: 'dsh-gd-assist-hint', role: 'status' }, hint))
         if (!hasSession) out.push(h('div', { key: 'assist-session-hint', className: 'dsh-gd-assist-hint', role: 'status' }, '未绑定当前会话输入，暂时不能交给 AI。'))

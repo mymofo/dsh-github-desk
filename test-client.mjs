@@ -940,6 +940,62 @@ test("发布助手：手动在前、按项目类型给范围、只把勾选的�
   } finally { rt.unmount(); }
 });
 
+test("发布助手：GitHub 发布不诱导 git push，也不把工作台 token 当成系统 Git 凭据", async () => {
+  const projectDir = "D:\\AI\\Deepseek\\work\\dsh-github-desk";
+  let draft = "";
+  const inputActions = {
+    setDraft(text) { draft = text; },
+    submit() { return Promise.resolve(); },
+  };
+  const iconProps = {
+    sessionId: "session-github-auth",
+    inputActions,
+    useInput(selector) { return selector({ draft }); },
+  };
+  const rt = createClient(async (path) => {
+    if (path === "/github-desk/status") return { json: STATUS_ON };
+    if (path === "/github-desk/repos") return { json: { ok: true, repos: REPOS } };
+    if (path.startsWith("/github-desk/branches?")) return { json: { ok: true, branches: ["main"], defaultBranch: "main" } };
+    if (path.startsWith("/github-desk/inspect?dir=")) {
+      return { json: { ok: true, project: { kind: "npm-package", name: "demo-kit", version: "1.2.0", exists: true } } };
+    }
+    throw new Error("unexpected fetch " + path);
+  }, { iconProps, storage: { [AVATAR_CACHE]: JSON.stringify({ login: "mymofo", avatar: "x", avatarData: DATA_AVATAR }) } });
+
+  try {
+    rt.click(rt.find((n) => n.tag === "button" && n.props["aria-label"] === "打开 GitHub 工作台"));
+    await rt.waitFor(() => rt.findAll((n) => n.props.role === "combobox").length === 1 && rt.findAll((n) => n.props.role === "combobox")[0].props.disabled === false, "signed in and repos ready");
+    rt.change(rt.find((n) => n.tag === "input" && n.props.placeholder === "D:/path/to/your-project"), projectDir);
+    rt.click(rt.find((n) => n.props.role === "combobox"));
+    rt.click(rt.findAll((n) => n.props.role === "option").find((n) => rt.textOf(n).includes("mymofo/dsh-github-desk")));
+    await rt.waitFor(() => rt.hasText("可选已有分支"), "branch loaded after repository selection");
+    rt.click(rt.findAll((n) => n.props.role === "tab")[1]);
+    await rt.waitFor(() => rt.findAll((n) => n.props.type === "checkbox").length === 2 && rt.findAll((n) => n.props.type === "checkbox").every((n) => n.props.disabled === false), "assistant preflight ready");
+    assert.ok(rt.hasText("GitHub 推送走工作台的手动推送"), "assistant explains the safe GitHub path instead of implying a system Git login");
+    assert.ok(rt.hasText("不会调用系统 Git，也不会弹出 Git 登录"));
+    const checks = rt.findAll((n) => n.props.type === "checkbox");
+    checks[0].props.onChange({ target: { checked: true } }); rt.flush();
+    const cta = rt.findAll((n) => n.tag === "button" && rt.textOf(n).includes("AI 辅助"));
+    assert.equal(cta[0].props.disabled, false);
+    rt.click(cta[0]);
+
+    assert.match(draft, /GitHub 发布（新用户逐项引导/);
+    assert.match(draft, /GitHub 工作台 → 手动推送/);
+    assert.match(draft, /推送到 GitHub/);
+    assert.match(draft, /已连接/);
+    assert.match(draft, /不代表系统 Git 已登录/);
+    assert.match(draft, /不要执行\s*`?git push`?/);
+    assert.match(draft, /Git Credential Manager|GCM/);
+    assert.match(draft, /工作台.*token.*只.*GitHub API|token.*只.*GitHub API/);
+    assert.match(draft, /不要.*(?:写入|配置).*Git 凭据|不要.*凭证助/);
+    assert.doesNotMatch(draft, /git\s+push\s+-u\s+origin/i, "must not recommend a command that invokes the system Git credential helper");
+    assert.doesNotMatch(draft, /可以直接执行普通的\s*`?git add/, "working-tree workbench token is not consent to run Git with its own credentials");
+    assert.doesNotMatch(draft, /凭据已(?:经)?配置[^。\n]*直接执行/);
+    assert.ok(!draft.includes("npm 发布（新用户逐项引导）"), "unchecked npm guidance must be absent");
+    assert.ok(!draft.includes("插件市场上架（新用户逐项引导"), "unchecked marketplace guidance must be absent");
+  } finally { rt.unmount(); }
+});
+
 test("发布助手：市场已收录的 DSH 插件锁定上架选项，不把更新包送去重复申请", async () => {
   const pluginDir = "D:\\AI\\Deepseek\\work\\dsh-github-desk";
   let draft = "";

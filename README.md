@@ -10,7 +10,7 @@ A GitHub panel in the DSH composer toolbar: paste a token once, pick a repo, pus
 
 ## 更新日志 / Changelog
 
-- **0.2.1**（12-16）发布助手加入新用户分步引导：先说明白现状、风险和下一步由谁做，涉及登录/2FA/OTP/令牌/组织授权时由本人在浏览器或本机终端完成，凭据不发进对话。npm 引导覆盖注册与邮箱验证、本机登录、最小权限 granular token、首次发布、scope 权限、版本不可覆盖和发布后核对；插件市场引导覆盖 PR/fork/CI/人工审核概念、上架条件自检、条目与 `screenshots.json` 准备、提交前确认、`held: author` 与合并后的同步跟踪。已上架不会按新插件重复申请；未勾选的范围不混入委托。客户端回归 21 项、宿主离线回归 10/10。
+- **0.2.1**（12-16，12-20 修订）发布助手加入新用户分步引导：先说明白现状、风险和下一步由谁做，涉及登录/2FA/OTP/令牌/组织授权时由本人在浏览器或本机终端完成，凭据不发进对话。**GitHub 引导补齐**：说明工作台的「已连接」不代表系统 Git 已登录、工作台 token 不会写入 GCM；推送优先走「工作台 → 手动推送」的 Git Data API，明确禁止诱导 `git push` 等触发 GCM 登录的命令，用户明确选择系统 Git 时才由本人单独认证。npm 引导覆盖注册与邮箱验证、本机登录、最小权限 granular token、首次发布、scope 权限、版本不可覆盖和发布后核对；插件市场引导覆盖 PR/fork/CI/人工审核概念、上架条件自检、条目与 `screenshots.json` 准备、提交前确认、`held: author` 与合并后的同步跟踪。已上架不会按新插件重复申请；未勾选的范围不混入委托。客户端回归 22 项、宿主离线回归 10/10。
 - **0.2.0**（12-16）新增「发布助手」页签（「手动推送」仍在首位且默认）：只读识别 DSH 插件、npm 包或普通仓库，按勾选范围生成交给当前会话 AI 的发布委托；委托不直接发布，npm 发布仍需确认。已上架的市场项自动锁定并提示随 npm 更新，状态未知时暂停并允许重新核对，避免把更新包重复申请上架。手动推送新增系统「选择文件夹」与「重置」：取消选择保留原路径，重置不清 token、登录状态或已加载的仓库列表；关闭再打开保留仓库、分支、目录、提交说明、页签、识别结果与勾选范围。同步 3 张实机截图，客户端 21/21、宿主 10/10 离线测试通过。仓库清理：移除旧的联网验收脚本与未引用的海报，npm 包不再包含 `docs`。
 
 <details>
@@ -28,7 +28,7 @@ A GitHub panel in the DSH composer toolbar: paste a token once, pick a repo, pus
 - **0.1.7**（12-13）上架插件市场：`dsh.bundle`、图标、4 张截图
 - **0.1.6**（12-13）空仓库首次推送后等待公开权限，避免 404
 
-*0.2.1 — Turns both release scopes into step-by-step new-user guidance: npm account/2FA/login/token setup, first publish and verification; marketplace eligibility, PR basics, entry/screenshot preparation, confirmation, review and sync tracking. Credentials are handled by the user; already-listed plugins are never resubmitted. 0.2.0 added the read-only Publish Assistant, native folder picker, Reset and retained panel state. Client 21/21 and host 10/10 tests pass. See CHANGELOG.md for earlier releases.*
+*0.2.1 — Turns GitHub, npm and marketplace release scopes into step-by-step new-user guidance. The GitHub brief distinguishes the workbench token/connection from system Git/GCM login and routes pushes through the workbench API or Manual Push instead of suggesting `git push`; it never writes the workbench token into Git credentials. npm guidance covers account/2FA/login/token setup, first publish and verification; marketplace guidance covers eligibility, PR basics, entry/screenshot preparation, confirmation, review and sync tracking. Credentials are handled by the user; already-listed plugins are never resubmitted. 0.2.0 added the read-only Publish Assistant, native folder picker, Reset and retained panel state. Client 22/22 and host 10/10 tests pass. See CHANGELOG.md for earlier releases.*
 </details>
 
 
@@ -46,7 +46,7 @@ If you don't use Git, publishing a folder means learning init / add / commit / p
 2. 点工具栏里的头像，粘贴 token，`保存并验证`。验证成功后仓库列表会自动加载，不需要再点刷新；需要时仍可点 `刷新`。
 3. 选择目标仓库（最近更新的 100 个）；打开选择框后可直接输入仓库名搜索（不区分大小写，匹配 `owner/repo` 全名，忽略首尾空格），键盘 ↑/↓、Home/End 在筛选结果中移动，Enter/Space 选中，无结果会提示「没有匹配的仓库」，Esc 只收起列表。仓库超过 6 个时列表限高可滚动，可用鼠标滚轮浏览。分支列表会自动读取并默认选中默认分支。也可以从下拉里选已有分支，或直接输入一个尚不存在的新分支名（推送时会从默认分支新建）。
 4. 填本地目录（绝对路径）、分支、提交说明，点 `推送到 GitHub`。成功后显示提交号和文件数，以及哪些文件因超限/过大被跳过；失败时会给出到具体步骤的提示和失败明细。需要重填时点底部的 `重置`：会清空当前仓库、分支、本地目录、提交说明、上次推送结果及发布助手的项目识别与勾选，但保留 token、登录状态和已加载的仓库列表，无需刷新或重新登录。
-5. 也可以用「发布助手」：选择仓库并填本地项目目录后，界面只读检查项目类型和版本；勾选要交给 AI 的范围（GitHub 发布、npm 发布；DSH 插件还可选插件市场上架），点 `AI 辅助`。插件会生成带范围、项目信息和硬约束的发布委托，写入输入框并自动提交给当前会话的 AI 助手；它不会直接执行发布，npm 正式发布前仍必须由你确认。
+5. 也可以用「发布助手」：选择仓库并填本地项目目录后，界面只读检查项目类型和版本；勾选要交给 AI 的范围（GitHub 发布、npm 发布；DSH 插件还可选插件市场上架），点 `AI 辅助`。插件会生成带范围、项目信息和硬约束的发布委托，写入输入框并自动提交给当前会话的 AI 助手；它不会直接执行发布，npm 正式发布前仍必须由你确认。勾选 GitHub 发布时，委托会优先引导 AI 使用「手动推送」/工作台 API，不会建议 `git push` 或让你为了工作台再登录系统 Git。
 
 *Prepare a token (classic: `repo`; fine-grained: target repo `Contents: Read and write`), paste it and save — repos load automatically, and picking a repo loads its branches. You can pick an existing branch or type a new name (it is created from the default branch on push). Fill the folder, branch and message, then push; the result shows a commit link, file count and skipped-file details.*
 
@@ -61,6 +61,7 @@ If you don't use Git, publishing a folder means learning init / add / commit / p
 - 界面支持 Esc 与点击遮罩关闭并恢复入口焦点；面板内的请求会处理超时、非 JSON 响应和网络错误并给出中文提示。配置写入串行且原子，旧的 token 校验结果不会覆盖更新或已清除的登录信息。
 - 「重置」只清空工作表单，不是退出登录；推送或选择文件夹期间按钮禁用，进行中的旧分支读取即使迟到也不会回填。
 - 「发布助手」是 M0 的任务交接入口，不是免确认发布器：`/github-desk/inspect` 只读本地元数据，不运行项目脚本、不读取凭据、不落盘、不联网。点击 `AI 辅助` 会把委托自动提交到当前会话交给 AI 处理，但不会直接执行发布；npm 正式发布前仍由 AI 再次向你确认。
+- GitHub 面板的「已连接」只表示插件保存的 token 可以调用 GitHub API，不等同于系统 Git 已登录；面板的 token 只保存在本机插件配置中，不会自动写入 Git Credential Manager（GCM）。因此「GitHub 发布」委托不会让 AI 执行可能调用 GCM 的 `git push`/`git pull`/`git fetch`/`git clone`，也不会建议把 token 写进 remote URL、Git 凭据或 credential helper。需要命令行 Git 时，由你本人明确选择并单独完成 GCM/SSH 认证；遇到「Connect to GitHub / Sign in」弹窗时先停下分清登录主体，不要反复重试或绕过认证。
 - 只有 `dsh` 类型项目显示「插件市场上架」。打开该页或核对时，宿主只读查询本机 `dshmarket` 的插件目录：已收录则锁定上架选项，新版本随 npm 发布自动同步；目录暂未收录才可勾选，且委托要求 AI 先查最新目录、再次向你确认后才可走新插件申请流程；查询失败或无法确认时暂停选择，可点「重新核对」，不会猜测未上架。最终是否上架由市场维护者审核。
 
 *Token stays local and a failed replacement validation never clobbers a working token. Files are capped at 100 MB, up to 300 per push, with ignored directories such as `.git`, `node_modules`, `.next`, `dist`, `build` and `.cache`; skipped files are listed. Each push uploads the current folder in batches through the Git Data API (no local incremental diff). Existing branches use the remote commit tree as `base_tree`, so local files update/add remote entries without deleting remote-only files. The avatar is cached as a data URI, and network/HTTP errors are shown inline.*
