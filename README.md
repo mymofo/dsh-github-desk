@@ -2,7 +2,7 @@
 
 在 DSH 输入框工具栏放一枚 GitHub 头像：在本机保存 token、选择仓库、把本地文件夹推送到 GitHub，也可以把 GitHub / npm / 插件市场的发布需求交给当前会话的 AI 助手。无需安装本地 Git。
 
-当前版本：**0.2.3**。
+当前版本：**0.2.4**。
 
 A lightweight GitHub desk inside the DSH composer: push a local folder through `api.github.com`, inspect repos and commits, and hand a scoped release brief to the current chat's AI assistant.
 
@@ -21,7 +21,7 @@ A lightweight GitHub desk inside the DSH composer: push a local folder through `
 
 ## 环境要求
 
-- DSH `^0.3.0-rc.4`（`package.json` 的 `engines.dsh`）
+- DSH `>=0.3.0-rc.4 <0.5.0-0`（`package.json` 的 `engines.dsh`）：已回归 `0.4.0-rc.1`，声明覆盖整个 `0.4.x` 与正式版 `0.4.0`
 - Node.js `>=20`
 
 ## 安装

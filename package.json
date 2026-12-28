@@ -1,6 +1,6 @@
 {
   "name": "dsh-github-desk",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "private": false,
   "icon": "./assets/icon.webp",
   "license": "MIT",
@@ -44,7 +44,7 @@
   },
   "engines": {
     "node": ">=20",
-    "dsh": "^0.3.0-rc.4"
+    "dsh": ">=0.3.0-rc.4 <0.5.0-0"
   },
   "dsh": {
     "bundle": {

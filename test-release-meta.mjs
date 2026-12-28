@@ -13,10 +13,13 @@ assert.match(version, /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-
 assert.ok(pkg.files.includes('secret-store.js'), 'package.json 的 files 必须包含 secret-store.js')
 assert.ok(pkg.scripts?.test, 'package.json 缺少 npm test 入口')
 assert.ok(pkg.scripts?.['release:check'], 'package.json 缺少 release:check 入口')
+assert.equal(pkg.engines.node, '>=20', 'Node.js 下限应保持 >=20')
+assert.equal(pkg.engines.dsh, '>=0.3.0-rc.4 <0.5.0-0', 'DSH 引擎范围应覆盖 0.4.x 且不进入 0.5.x')
 
 const readme = read('README.md')
 const changelog = read('CHANGELOG.md')
 assert.ok(readme.includes(version), `README.md 应写明当前版本 ${version}`)
+assert.ok(readme.includes(pkg.engines.dsh), 'README.md 应与 package.json 的 engines.dsh 一致')
 assert.match(changelog, new RegExp(`^## .*${version.replaceAll('.', '\\.')}`, 'm'), `CHANGELOG.md 缺少 ${version} 的版本小节`)
 
 const args = ['pack', '--dry-run', '--json', '--ignore-scripts']
