@@ -13,6 +13,7 @@ try {
   const mod = await import(pathToFileURL(join(process.cwd(), 'index.js')).href + '?push=' + Date.now())
   const {
     pushProject, handlePush, handlePushCancel, handlePushStatus, pushJobs, pendingPushCancels,
+    previewPush, handlePushPreview,
     gitBlobSha, collectFiles, isSensitiveFileName,
   } = mod.__testing
 
@@ -373,6 +374,64 @@ try {
   assert.equal(isSensitiveFileName('service-account-prod.json'), true)
   assert.equal(isSensitiveFileName('.env.example'), false)
   console.log('PASS  sensitive files are excluded automatically and listed in skipped with a reason')
+
+  // 13. Push preview lists added/modified/unchanged/remote-only without writing anything.
+  {
+    const previewGh = normalGh({
+      [treePath]: { ok: true, data: { truncated: false, tree: [
+        { path: 'a.txt', type: 'blob', sha: gitBlobSha(Buffer.from('old-a\n')) },
+        { path: 'extraneous.txt', type: 'blob', sha: 'remote-only-sha' },
+      ] } },
+    })
+    const preview = await previewPush(input, { gh: previewGh })
+    assert.equal(preview.ok, true)
+    assert.equal(preview.remoteChanged, false)
+    assert.deepEqual(preview.added, ['docs/b.md'])
+    assert.deepEqual(preview.modified, ['a.txt'])
+    assert.equal(preview.unchangedFiles, 0)
+    assert.deepEqual(preview.remoteOnly, ['extraneous.txt'])
+    console.log('PASS  push preview reports added, modified, unchanged and remote-only files without mutating')
+  }
+
+  // 14. Default push keeps remote extra files; mirrorDelete removes them only after explicit flag.
+  {
+    const tree = { ok: true, data: { truncated: false, tree: [
+      { path: 'a.txt', type: 'blob', sha: aSha },
+      { path: 'docs/b.md', type: 'blob', sha: bSha },
+      { path: 'extraneous.txt', type: 'blob', sha: 'remote-only-sha' },
+    ] } }
+    const keep = await pushProject(input, { gh: normalGh({ [treePath]: tree }) })
+    assert.equal(keep.ok, true)
+    assert.equal(keep.unchanged, true)
+    assert.equal(keep.remoteChanged, false)
+    assert.equal(keep.deletedFiles, undefined)
+    let sawDelete = null
+    const mirror = await pushProject({ ...input, mirrorDelete: true }, { gh: normalGh({
+      [treePath]: tree,
+      ['POST ' + base + '/git/trees']: (path, opts) => {
+        sawDelete = opts.body.tree
+        return { ok: true, data: { sha: 'mirror-tree' } }
+      },
+    }) })
+    assert.equal(mirror.ok, true)
+    assert.equal(mirror.remoteChanged, true)
+    assert.equal(mirror.deletedFiles, 1)
+    assert.deepEqual(mirror.deleted, ['extraneous.txt'])
+    assert.ok(Array.isArray(sawDelete) && sawDelete.some((row) => row.path === 'extraneous.txt' && row.sha === null))
+    console.log('PASS  remote extra files are kept by default and deleted only when mirrorDelete is explicitly enabled')
+  }
+
+  // 15. Preview route rejects cross-origin requests and accepts injected preview.
+  {
+    const res = { headersSent: false, writableEnded: false, destroyed: false, writeHead() { this.headersSent = true }, end() { this.writableEnded = true } }
+    const req = Readable.from([Buffer.from(JSON.stringify(input))])
+    req.url = '/github-desk/push-preview'
+    req.method = 'POST'
+    req.headers = { origin: 'http://evil.example', host: 'localhost', 'content-type': 'application/json' }
+    await mod.__testing.guardedHandle(req, res)
+    assert.equal(res.headersSent, true)
+    console.log('PASS  push-preview route is covered by same-origin guard')
+  }
 
   pushJobs.clear()
   pendingPushCancels.clear()

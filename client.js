@@ -1,3 +1,4 @@
+/* 自动生成文件：由 scripts/build.mjs 从 src/client 拼装；请修改源模块后运行 npm run build。 */
 /**
  * dsh-github-desk — client half.
  *
@@ -72,7 +73,7 @@ window.__ModuleLoader__.load({
           var same = Number.isFinite(Number(data.unchangedFiles)) ? Number(data.unchangedFiles) : Number(data.files || 0)
           return { kind: 'ok', text: '没有改动：' + same + ' 个文件与远端一致，无需新建提交' + (skipped && skipped.length ? '，未包含 ' + skipped.length + ' 项（已主动排除）' : '') + (shortSha ? ' · ' + shortSha : ''), url: data.url, details: skipped }
         }
-        return { kind: 'ok', text: '推送成功：' + data.files + ' 个文件' + (skipped && skipped.length ? '，未包含 ' + skipped.length + ' 项（已主动排除，不算失败）' : '') + ' · ' + shortSha, url: data.url, details: skipped }
+        return { kind: 'ok', text: '推送成功：' + data.files + ' 个文件' + (skipped && skipped.length ? '，未包含 ' + skipped.length + ' 项（已主动排除，不算失败）' : '') + (data.deletedFiles > 0 ? '，镜像删除 ' + data.deletedFiles + ' 个远端多余文件' : '') + ' · ' + shortSha, url: data.url, details: skipped }
       }
       if (error.canceled || error.name === 'AbortError' || data.canceled === true) {
         if (data.uncertain === true) return { kind: 'error', text: messageOf(error), failed: failed, details: skipped, hint: pushGuidance(data), onRetry: retry, retryLabel: '已刷新，重试推送', retryNote: '重试前先刷新仓库核对远端状态。' }
@@ -86,6 +87,27 @@ window.__ModuleLoader__.load({
       if (data.uncertain === true) return { kind: 'error', text: data.error || ('推送结果未确认：' + messageOf(error)), failed: failed, details: skipped, hint: pushGuidance(data), onRetry: retry, retryLabel: '已刷新，重试推送', retryNote: '重试前先刷新仓库核对远端状态。' }
       if (data.partial === true && done > 0 && data.remoteChanged === true) return partial('部分完成：已上传 ' + progress + '。' + messageOf(error), '重试会从远端已有提交继续整理并生成补齐提交，保留已成功的内容。', true)
       return { kind: 'error', text: '推送失败：' + messageOf(error), failed: failed, details: skipped, hint: pushGuidance(data), onRetry: retry, retryLabel: '重试推送', retryNote: '仅重试本次推送，不重置登录、仓库或目录。' }
+    }
+
+    // ---- 限流冷却：收到 429/403 且带 retryAfter 时，所有仓库/推送操作共享倒计时 ----
+    var rateLimitCooldown = { until: 0, timer: null }
+    function cooldownRemaining() {
+      return Math.max(0, Math.ceil((rateLimitCooldown.until - Date.now()) / 1000))
+    }
+    function beginCooldown(seconds) {
+      var sec = Math.max(0, Math.ceil(Number(seconds) || 0))
+      if (sec === 0) return
+      rateLimitCooldown.until = Math.max(rateLimitCooldown.until, Date.now() + sec * 1000)
+      if (!rateLimitCooldown.timer) {
+        var tick = function () {
+          if (Date.now() >= rateLimitCooldown.until) { rateLimitCooldown.until = 0; rateLimitCooldown.timer = null }
+          else rateLimitCooldown.timer = setTimeout(tick, 1000)
+          if (typeof deskStore !== 'undefined') deskStore.emit()
+        }
+        rateLimitCooldown.timer = setTimeout(tick, 1000)
+        if (rateLimitCooldown.timer && typeof rateLimitCooldown.timer.unref === 'function') rateLimitCooldown.timer.unref()
+      }
+      if (typeof deskStore !== 'undefined') deskStore.emit()
     }
 
     // ---- 统一 API 封装：超时、非 JSON 响应、断网友好提示 ----
@@ -125,7 +147,10 @@ window.__ModuleLoader__.load({
           if (text !== '') { try { data = JSON.parse(text) } catch (e) { data = null } }
           if (res.ok && data && data.ok === true) return data
           if (data === null) throw requestError('本地服务返回异常（HTTP ' + res.status + '），请确认插件已加载', null)
-          throw requestError(data.error || ('请求失败（HTTP ' + res.status + '）'), data)
+          if ((res.status === 429 || res.status === 403) && data && Number(data.retryAfter) > 0) beginCooldown(data.retryAfter)
+          var failure = requestError(data.error || ('请求失败（HTTP ' + res.status + '）'), data)
+          failure.status = res.status
+          throw failure
         })
       }).then(function (data) {
         done()
@@ -578,6 +603,8 @@ window.__ModuleLoader__.load({
       var [message, setMessage] = React.useState('')
       var [busy, setBusy] = React.useState('')
       var [note, setNote] = React.useState(null)
+      var [preview, setPreview] = React.useState(null)
+      var [mirrorDelete, setMirrorDelete] = React.useState(false)
       var pushAbortRef = React.useRef(null)
       var pushOperationRef = React.useRef('')
       var pushCancelingRef = React.useRef('')
@@ -742,9 +769,9 @@ window.__ModuleLoader__.load({
         }
       }
 
-      function refreshStatus() {
+      function refreshStatus(force) {
         var seq = ++statusSeq.current
-        return api('/github-desk/status', { timeoutMs: 12000 }).then(function (data) {
+        return api('/github-desk/status' + (force === true ? '?refresh=1' : ''), { timeoutMs: 12000 }).then(function (data) {
           if (seq !== statusSeq.current) return { stale: true, hasToken: false, tokenValid: false }
           var hasToken = data.hasToken === true
           var tokenStatus = ['valid', 'invalid', 'unverified', 'unreadable', 'signed_out'].indexOf(data.tokenStatus) >= 0
@@ -814,6 +841,28 @@ window.__ModuleLoader__.load({
           setNote({ kind: 'error', text: '读取仓库失败：' + messageOf(error) })
           if (isAuthError(error)) refreshStatus()
         })
+      }
+
+      function refreshRepos() {
+        if (busy !== '' || cooldownRemaining() > 0) return
+        setBusy('repos')
+        setNote(null)
+        return refreshStatus(true).then(function (next) {
+          if (next.stale) { setBusy(''); return }
+          if (!next.hasToken || !next.tokenValid) {
+            setBusy('')
+            if (next.tokenStatus === 'invalid') setNote({ kind: 'error', text: 'token 已失效：' + (next.tokenError || 'GitHub 已拒绝当前 token') + ' 请更换 token 后再推送。' })
+            else if (next.error) setNote({ kind: 'error', text: '校验 token 状态失败：' + next.error })
+            else setNote({ kind: 'error', text: '暂时无法确认 token 状态：' + (next.tokenError || '请稍后重试') })
+            return
+          }
+          return loadRepos()
+        })
+      }
+
+      function clearPushPreview() {
+        setPreview(null)
+        setMirrorDelete(false)
       }
 
       React.useEffect(function () {
@@ -976,6 +1025,7 @@ window.__ModuleLoader__.load({
         setRepo(fullName)
         setRepoOpen(false)
         setNote(null)
+        clearPushPreview()
         setRepoHint('')
         setBranches([])
         var seq = ++branchSeq.current
@@ -1016,6 +1066,7 @@ window.__ModuleLoader__.load({
           if (result.value === null || result.value === undefined) return
           if (typeof result.value !== 'string' || result.value.trim() === '') throw new Error('没有返回有效的目录路径')
           setDir(result.value)
+          clearPushPreview()
           setNote(null)
         }).catch(function (error) {
           if (seq !== dirPickSeq.current) return
@@ -1042,19 +1093,59 @@ window.__ModuleLoader__.load({
         setRepoHint('')
         setDir('')
         setMessage('')
+        clearPushPreview()
         setScopes(ASSIST_EMPTY_SCOPES)
         setProject({ status: 'idle', kind: 'repo', name: '', version: '', exists: true })
         setMarket({ status: 'idle', forName: '', message: '', plugin: null })
         setNote(null)
       }
 
-      function push() {
-        if (busy !== '') return
+      function previewPush() {
+        if (busy !== '' || cooldownRemaining() > 0) return
         var targetRepo = repo.trim()
         var targetDir = dir.trim()
         var targetBranch = branch.trim() === '' ? 'main' : branch.trim()
         if (targetRepo === '' || targetRepo.indexOf('/') < 0) { setNote({ kind: 'error', text: '请先选择仓库' }); return }
         if (targetDir === '') { setNote({ kind: 'error', text: '请填写本地目录的绝对路径' }); return }
+        var parts = targetRepo.split('/')
+        setBusy('preview')
+        setNote(null)
+        api('/github-desk/push-preview', {
+          method: 'POST', timeoutMs: 90000,
+          body: { owner: parts[0], repo: parts[1], branch: targetBranch, dir: targetDir },
+        }).then(function (data) {
+          setBusy('')
+          setPreview(data)
+          setMirrorDelete(false)
+        }).catch(function (error) {
+          setBusy('')
+          setNote({ kind: 'error', text: '读取推送预览失败：' + messageOf(error) })
+          if (isAuthError(error)) refreshStatus()
+        })
+      }
+
+      function push() {
+        if (busy !== '') return
+        if (cooldownRemaining() > 0) {
+          setNote({ kind: 'error', text: 'GitHub 正在限流冷却中，请等待 ' + cooldownRemaining() + ' 秒后再试。' })
+          return
+        }
+        var targetRepo = repo.trim()
+        var targetDir = dir.trim()
+        var targetBranch = branch.trim() === '' ? 'main' : branch.trim()
+        if (targetRepo === '' || targetRepo.indexOf('/') < 0) { setNote({ kind: 'error', text: '请先选择仓库' }); return }
+        if (targetDir === '') { setNote({ kind: 'error', text: '请填写本地目录的绝对路径' }); return }
+        var mirrorTargets = mirrorDelete === true && preview && Array.isArray(preview.remoteOnly) ? preview.remoteOnly : []
+        var useMirror = mirrorTargets.length > 0 && preview.localIncomplete !== true
+        if (useMirror) {
+          var confirmed = typeof window.confirm === 'function'
+            ? window.confirm('将镜像删除远端多余的 ' + mirrorTargets.length + ' 个文件（例如：' + mirrorTargets.slice(0, 3).join('、') + (mirrorTargets.length > 3 ? ' 等' : '') + '）。此操作会从目标分支删除这些文件，确定继续推送吗？')
+            : false
+          if (!confirmed) {
+            setNote({ kind: 'info', text: '已取消本次镜像删除；远端文件不会删除。可以取消勾选「镜像删除」后再推送。' })
+            return
+          }
+        }
         var parts = targetRepo.split('/')
         var controller = typeof AbortController === 'function' ? new AbortController() : null
         var operationId = 'push-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12) + '-' + Math.random().toString(36).slice(2, 10)
@@ -1070,6 +1161,8 @@ window.__ModuleLoader__.load({
           pushAbortRef.current = null
           pushCancelingRef.current = ''
           setBusy('')
+          setPreview(null)
+          setMirrorDelete(false)
           setNote(nextNote)
         }
 
@@ -1138,18 +1231,20 @@ window.__ModuleLoader__.load({
           return checkStatus()
         }
 
+        var pushBody = {
+          owner: parts[0],
+          repo: parts[1],
+          branch: targetBranch,
+          dir: targetDir,
+          message: message.trim() === '' ? 'update from dsh-github-desk' : message.trim(),
+          operationId: operationId,
+        }
+        if (useMirror === true) pushBody.mirrorDelete = true
         api('/github-desk/push', {
           method: 'POST',
           timeoutMs: PUSH_TIMEOUT_MS,
           signal: controller ? controller.signal : undefined,
-          body: {
-            owner: parts[0],
-            repo: parts[1],
-            branch: targetBranch,
-            dir: targetDir,
-            message: message.trim() === '' ? 'update from dsh-github-desk' : message.trim(),
-            operationId: operationId,
-          },
+          body: pushBody,
         }).then(function (data) {
           finish(pushOutcomeNote(null, data, retryPush))
         }, function (error) {
@@ -1201,6 +1296,7 @@ window.__ModuleLoader__.load({
         setView(next)
         setRepoOpen(false)
         setNote(null)
+        clearPushPreview()
       }
 
       function marketCanSelect() {
@@ -1463,6 +1559,52 @@ window.__ModuleLoader__.load({
           h('span', { className: 'dsh-gd-step-no', 'aria-hidden': 'true' }, String(n)), text)
       }
 
+      function previewPathList(title, items) {
+        if (!Array.isArray(items) || items.length === 0) return null
+        return h('details', { className: 'dsh-gd-details', open: title.indexOf('远端多余') >= 0 },
+          h('summary', null, title + '（' + items.length + '）'),
+          h('ul', null, items.slice(0, 50).map(function (item, index) {
+            var pathText = typeof item === 'string' ? item : (item && item.path) || ''
+            var reason = item && item.reason ? ' — ' + item.reason : ''
+            return h('li', { key: index }, pathText + reason)
+          })),
+          items.length > 50 ? h('div', { className: 'dsh-gd-muted', style: { marginTop: 4 } }, '仅列出前 50 项，共 ' + items.length + ' 项') : null)
+      }
+
+      function pushPreviewView() {
+        var added = Array.isArray(preview.added) ? preview.added : []
+        var modified = Array.isArray(preview.modified) ? preview.modified : []
+        var remoteOnly = Array.isArray(preview.remoteOnly) ? preview.remoteOnly : []
+        var skipped = Array.isArray(preview.skipped) ? preview.skipped : []
+        var unreadable = Array.isArray(preview.unreadable) ? preview.unreadable : []
+        var unchangedCount = Number.isFinite(Number(preview.unchangedFiles)) ? Number(preview.unchangedFiles) : Number(preview.unchanged || 0)
+        var out = []
+        out.push(h('div', { key: 'preview-summary', className: 'dsh-gd-card', style: { marginTop: 10 } },
+          h('div', { style: { fontWeight: 650, marginBottom: 4 } }, '推送前预览'),
+          h('div', { className: 'dsh-gd-muted' },
+            '新增 ' + added.length + ' · 修改 ' + modified.length + ' · 未变 ' + unchangedCount + ' · 远端多余 ' + remoteOnly.length +
+            (skipped.length ? ' · 主动排除 ' + skipped.length : '')),
+          preview.localIncomplete === true
+            ? h('div', { className: 'dsh-gd-note error', style: { marginTop: 6 }, role: 'alert' }, '本地文件超过单次上限，预览可能不完整，镜像删除已停用。')
+            : null,
+          previewPathList('新增文件', added),
+          previewPathList('修改文件', modified),
+          previewPathList('未包含（主动排除）', skipped),
+          previewPathList('读取失败', unreadable),
+          previewPathList('远端多余文件', remoteOnly),
+          remoteOnly.length > 0 && preview.localIncomplete !== true
+            ? h('label', { style: { display: 'flex', alignItems: 'flex-start', gap: 6, marginTop: 8, fontSize: 11, lineHeight: 1.5, cursor: 'pointer' } },
+              h('input', {
+                type: 'checkbox', checked: mirrorDelete, disabled: locked || busy === 'preview',
+                onChange: function (event) { setMirrorDelete(event.target.checked === true) },
+                style: { marginTop: 2 },
+              }),
+              h('span', null, '镜像删除远端多余文件（' + remoteOnly.length + ' 项）；默认关闭，勾选后推送前会再次确认。'))
+            : null,
+          h('div', { className: 'dsh-gd-muted', style: { marginTop: 6 } }, '预览是只读检查，不会上传文件或修改远端。')))
+        return out
+      }
+
       var rows = []
       if (status.loading && !status.hasToken) {
         rows.push(h('div', { key: 'loading', style: { display: 'flex', alignItems: 'center', gap: 8, padding: '10px 2px' } },
@@ -1579,7 +1721,7 @@ window.__ModuleLoader__.load({
         rows.push(h('div', { key: 'repohead', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', margin: '10px 0 4px', gap: 8 } },
           h('span', { className: 'dsh-gd-label', style: { margin: 0 } }, '仓库'),
           h('div', { style: { display: 'flex', gap: 6 } },
-            h('button', { type: 'button', className: 'dsh-gd-btn ghost', style: { padding: '4px 9px', fontSize: 11 }, onClick: loadRepos, disabled: busy !== '', title: '刷新仓库列表' }, busy === 'repos' ? '读取中…' : '刷新'),
+            h('button', { type: 'button', className: 'dsh-gd-btn ghost', style: { padding: '4px 9px', fontSize: 11 }, onClick: refreshRepos, disabled: busy !== '' || cooldownRemaining() > 0, title: '刷新仓库列表并重新校验 token 状态' }, busy === 'repos' ? '读取中…' : (cooldownRemaining() > 0 ? '冷却 ' + cooldownRemaining() + 's' : '刷新')),
             h('button', { type: 'button', className: 'dsh-gd-btn danger', style: { padding: '4px 9px', fontSize: 11 }, onClick: clearToken, disabled: busy !== '', title: '清除本机保存的 token' }, busy === 'token' ? '清除中…' : '清除 token'),
           )))
 
@@ -1639,7 +1781,7 @@ window.__ModuleLoader__.load({
           h('input', {
             key: 'i2', className: 'dsh-gd-input', value: dir, disabled: locked,
             placeholder: 'D:/path/to/your-project', 'aria-label': '本地目录',
-            onChange: function (event) { setDir(event.target.value) },
+            onChange: function (event) { setDir(event.target.value); clearPushPreview() },
           }),
           h('button', {
             key: 'pickdir', type: 'button', className: 'dsh-gd-btn ghost dsh-gd-dir-pick',
@@ -1659,7 +1801,7 @@ window.__ModuleLoader__.load({
             h(Label, { text: '分支' }),
             h('input', {
               className: 'dsh-gd-input', value: branch, list: 'dsh-gd-branch-list', placeholder: 'main', disabled: locked,
-              onChange: function (event) { setBranch(event.target.value) },
+              onChange: function (event) { setBranch(event.target.value); clearPushPreview() },
             }),
             h('datalist', { id: 'dsh-gd-branch-list' }, branches.map(function (name) { return h('option', { key: name, value: name }) })),
           ),
@@ -1675,15 +1817,27 @@ window.__ModuleLoader__.load({
         var newBranch = branches.length > 0 && branchTrim !== '' && branches.indexOf(branchTrim) < 0
         var branchHint = repoHint || (newBranch ? '分支不存在：推送时会从默认分支新建。' : (branches.length > 0 ? '可选已有分支，或输入新分支名。' : '选择仓库后会自动读取分支。'))
         rows.push(h('div', { key: 'bhint', className: 'dsh-gd-muted', style: { marginTop: 4, minHeight: 16 } }, branchHint))
+        if (preview) rows = rows.concat(pushPreviewView())
 
+        var cooldownLeft = cooldownRemaining()
         var actionBtnStyle = { padding: '8px 16px', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 6 }
+        rows.push(h('div', { key: 'preview-action', style: { marginTop: 8, display: 'flex', alignItems: 'center', gap: 8 } },
+          h('button', {
+            type: 'button', className: 'dsh-gd-btn ghost', onClick: previewPush,
+            disabled: busy !== '' || cooldownLeft > 0 || repo === '' || dir.trim() === '' || Boolean(note && note.requiresReview === true),
+            style: { padding: '6px 11px', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 6 },
+            title: '只读对比本地与远端，列出新增、修改、跳过和远端多余文件',
+          },
+            busy === 'preview' ? h('span', { className: 'dsh-gd-spin', style: { width: 12, height: 12, borderWidth: 1.5 } }) : null,
+            busy === 'preview' ? '预览中…' : '预览改动'),
+          h('span', { className: 'dsh-gd-muted', style: { flex: '1 1 auto', minWidth: 0 } }, '只读对比本地与远端，列出新增、修改、跳过和远端多余文件。')))
         rows.push(h('div', { key: 'b2', style: { marginTop: 10, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'nowrap' } },
           h('button', {
-            type: 'button', className: 'dsh-gd-btn primary', onClick: push, disabled: busy !== '' || repo === '' || dir.trim() === '' || Boolean(note && note.requiresReview === true),
+            type: 'button', className: 'dsh-gd-btn primary', onClick: push, disabled: busy !== '' || cooldownLeft > 0 || repo === '' || dir.trim() === '' || Boolean(note && note.requiresReview === true),
             style: actionBtnStyle,
           },
             busy === 'push' ? h('span', { className: 'dsh-gd-spin', style: { width: 12, height: 12, borderWidth: 1.5, borderTopColor: '#fff' } }) : null,
-            busy === 'push' ? '推送中…' : '推送到 GitHub'),
+            cooldownLeft > 0 ? '冷却中 ' + cooldownLeft + 's' : (busy === 'push' ? '推送中…' : '推送到 GitHub')),
           h('span', { className: 'dsh-gd-muted', style: { flex: '1 1 auto', minWidth: 0 } }, '通过 GitHub 工作台推送。不用配置 Git，也不会弹出系统 Git 登录。'),
           busy === 'push'
             ? h('button', {

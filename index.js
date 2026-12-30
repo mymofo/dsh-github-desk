@@ -1,3 +1,4 @@
+/* 自动生成文件：由 scripts/build.mjs 从 src/host 拼装；请修改源模块后运行 npm run build。 */
 /**
  * dsh-github-desk — host half.
  *
@@ -37,6 +38,7 @@ const MAX_PACKAGE_JSON_BYTES = 2 * 1024 * 1024
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 const MAX_AVATAR_BYTES = 256 * 1024
 const AVATAR_SIZE = 96
+const AVATAR_TIMEOUT_MS = 2000
 const ALLOWED_AVATAR_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 const MAX_REPO_PAGES = 10
 const MAX_BRANCH_PAGES = 10
@@ -205,7 +207,7 @@ function httpsFetch(url, init) {
       cleanup()
       reject(error)
     }
-    const req = httpsRequest({
+    const req = (init && typeof init.request === 'function' ? init.request : httpsRequest)({
       protocol: u.protocol,
       hostname: u.hostname,
       port: u.port || 443,
@@ -587,7 +589,20 @@ function githubHttpError(status, data, text, headers) {
   return { ok: false, code: status, kind: 'http', error: (message || 'GitHub 请求失败（HTTP ' + status + '）') }
 }
 
-/** 统一请求：保留状态/错误类别，取消、超时和限流互不混淆。 */
+function waitAbortable(ms, signal) {
+  return new Promise((resolve) => {
+    if (signal && signal.aborted) { resolve(false); return }
+    let done = false
+    const finish = (ok) => { if (done) return; done = true; if (signal) signal.removeEventListener('abort', onAbort); resolve(ok) }
+    const timer = setTimeout(() => finish(true), ms)
+    const onAbort = () => { clearTimeout(timer); finish(false) }
+    if (signal) signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+/** 统一请求：保留状态/错误类别，取消、超时和限流互不混淆。
+ *  仅对幂等 GET 的网络/超时错误和 500/502/503/504 做有限次退避重试；
+ *  401/403/429 与写请求绝不自动重试。 */
 async function gh(path, options) {
   const opts = options || {}
   let token = opts.token
@@ -598,36 +613,51 @@ async function gh(path, options) {
   if (typeof token !== 'string') token = ''
   if (opts.signal && opts.signal.aborted) return { ok: false, code: 0, kind: 'canceled', canceled: true, error: '请求已取消' }
   if (token === '') return { ok: false, code: 401, kind: 'auth', error: '还没填 GitHub token' }
+  const method = opts.method || 'GET'
   const hasBody = opts.body !== undefined || opts.bodyParts !== undefined
-  let res
-  try {
-    res = await httpsFetch(API + path, {
-      method: opts.method || 'GET',
-      headers: {
-        accept: 'application/vnd.github+json',
-        authorization: 'Bearer ' + token,
-        'x-github-api-version': '2022-11-28',
-        'user-agent': 'dsh-github-desk',
-        ...(hasBody ? { 'content-type': 'application/json' } : {}),
-      },
-      body: opts.bodyParts !== undefined ? opts.bodyParts : (opts.body === undefined ? undefined : JSON.stringify(opts.body)),
-      timeoutMs: opts.timeoutMs || 15000,
-      signal: opts.signal,
-    })
-  } catch (error) {
-    const raw = String((error && error.message) || error)
-    if ((error && error.name === 'AbortError') || raw === 'aborted') return { ok: false, code: 0, kind: 'canceled', canceled: true, error: '请求已取消' }
-    if (raw.includes('响应内容超过安全上限')) return { ok: false, code: 0, kind: 'response_too_large', error: 'GitHub 返回内容超过安全上限，已中止读取' }
-    if (raw === 'timeout' || (error && error.code === 'ETIMEDOUT')) return { ok: false, code: 0, kind: 'timeout', error: '连不上 api.github.com：请求超时' }
-    return { ok: false, code: 0, kind: 'network', error: '连不上 api.github.com：' + raw }
+  const idempotentGet = method === 'GET' && !hasBody
+  const retries = idempotentGet ? (Number.isFinite(Number(opts.retry)) ? Math.max(0, Math.min(3, Number(opts.retry))) : 2) : 0
+  const transport = typeof opts.transport === 'function' ? opts.transport : httpsFetch
+  const requestInit = {
+    method,
+    headers: {
+      accept: 'application/vnd.github+json',
+      authorization: 'Bearer ' + token,
+      'x-github-api-version': '2022-11-28',
+      'user-agent': 'dsh-github-desk',
+      ...(hasBody ? { 'content-type': 'application/json' } : {}),
+    },
+    body: opts.bodyParts !== undefined ? opts.bodyParts : (opts.body === undefined ? undefined : JSON.stringify(opts.body)),
+    timeoutMs: opts.timeoutMs || 15000,
+    signal: opts.signal,
   }
-  const text = await res.text()
-  let data = null
-  if (text !== '') {
-    try { data = JSON.parse(text) } catch (error) { data = null }
+  for (let attempt = 0; ; attempt++) {
+    let res
+    try {
+      res = await transport(API + path, requestInit)
+    } catch (error) {
+      const raw = String((error && error.message) || error)
+      if ((error && error.name === 'AbortError') || raw === 'aborted') return { ok: false, code: 0, kind: 'canceled', canceled: true, error: '请求已取消' }
+      if (raw.includes('响应内容超过安全上限')) return { ok: false, code: 0, kind: 'response_too_large', error: 'GitHub 返回内容超过安全上限，已中止读取' }
+      if (attempt < retries) {
+        if (!(await waitAbortable(350 * (attempt + 1), opts.signal))) return { ok: false, code: 0, kind: 'canceled', canceled: true, error: '请求已取消' }
+        continue
+      }
+      if (raw === 'timeout' || (error && error.code === 'ETIMEDOUT')) return { ok: false, code: 0, kind: 'timeout', error: '连不上 api.github.com：请求超时' }
+      return { ok: false, code: 0, kind: 'network', error: '连不上 api.github.com：' + raw }
+    }
+    const text = await res.text()
+    let data = null
+    if (text !== '') {
+      try { data = JSON.parse(text) } catch (error) { data = null }
+    }
+    if (res.ok === true) return { ok: true, data }
+    if (attempt < retries && [500, 502, 503, 504].includes(res.status)) {
+      if (!(await waitAbortable(350 * (attempt + 1), opts.signal))) return { ok: false, code: 0, kind: 'canceled', canceled: true, error: '请求已取消' }
+      continue
+    }
+    return githubHttpError(res.status, data, text, res.headers)
   }
-  if (res.ok === true) return { ok: true, data }
-  return githubHttpError(res.status, data, text, res.headers)
 }
 
 /** 递归收集目录里的文件（跳过 .git/node_modules 等，超过 100MB 的跳过并记下）。 */
@@ -688,7 +718,7 @@ async function collectFiles(root, maxFiles) {
       reason: '超过单次推送 ' + maxFiles + ' 个文件上限，本次未上传',
     })
   }
-  return { root: rootAbs, files, skipped }
+  return { root: rootAbs, files, skipped, overflow: overflowCount > 0 }
 }
 
 /**
@@ -770,7 +800,7 @@ function sniffImageType(buf) {
 async function fetchAvatarData(url) {
   if (typeof url !== 'string' || url === '') return ''
   try {
-    const res = await httpsFetch(sizedAvatarUrl(url), { headers: { 'User-Agent': 'dsh-github-desk' }, timeoutMs: 8000, maxBytes: MAX_AVATAR_BYTES })
+    const res = await httpsFetch(sizedAvatarUrl(url), { headers: { 'User-Agent': 'dsh-github-desk' }, timeoutMs: AVATAR_TIMEOUT_MS, maxBytes: MAX_AVATAR_BYTES })
     if (!res.ok) return ''
     const buf = Buffer.from(await res.arrayBuffer())
     if (buf.length === 0 || buf.length > MAX_AVATAR_BYTES) return ''
@@ -811,7 +841,8 @@ async function mergeValidatedProfile(snapshotToken, profile) {
   })
 }
 
-async function handleStatus(res, verifyUser) {
+async function handleStatus(res, verifyUser, options) {
+  const force = Boolean(options && options.force === true)
   const detailed = await readConfigDetailed()
   const config = detailed.config
   let storage = detailed.storage
@@ -828,7 +859,7 @@ async function handleStatus(res, verifyUser) {
   const verify = injectedVerify ? verifyUser : (token) => gh('/user', { token })
   let me
   const now = Date.now()
-  const cacheValid = !injectedVerify && statusVerifyCache && statusVerifyCache.token === config.token && now - statusVerifyCache.at < (statusVerifyCache.me && statusVerifyCache.me.code === 401 ? 10000 : STATUS_VERIFY_TTL_MS)
+  const cacheValid = !force && !injectedVerify && statusVerifyCache && statusVerifyCache.token === config.token && now - statusVerifyCache.at < (statusVerifyCache.me && statusVerifyCache.me.code === 401 ? 10000 : STATUS_VERIFY_TTL_MS)
   if (cacheValid) {
     me = statusVerifyCache.me
   } else {
@@ -997,9 +1028,13 @@ async function ghPagedList(firstPath, token, maxPages, ghFn = gh) {
   return { ok: true, data: all, truncated: true }
 }
 
-async function handleRepos(res) {
-  const token = (await readConfig()).token
-  const paged = await ghPagedList('/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member', token, MAX_REPO_PAGES)
+async function handleRepos(res, deps) {
+  const d = deps || {}
+  const ghFn = typeof d.gh === 'function' ? d.gh : gh
+  const readToken = typeof d.readToken === 'function' ? d.readToken : async () => (await readConfig()).token
+  const maxPages = Number.isFinite(d.maxPages) && d.maxPages > 0 ? d.maxPages : MAX_REPO_PAGES
+  const token = await readToken()
+  const paged = await ghPagedList('/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member', token, maxPages, ghFn)
   if (paged.ok !== true) { sendGhFailure(res, paged.run); return }
   const repos = paged.data.filter((row) => row && typeof row === 'object' && typeof row.full_name === 'string').map((row) => ({
     fullName: row.full_name,
@@ -1013,17 +1048,21 @@ async function handleRepos(res) {
   sendJson(res, 200, { ok: true, repos, truncated: paged.ok === true ? paged.truncated === true : true })
 }
 
-async function handleBranches(url, res) {
+async function handleBranches(url, res, deps) {
+  const d = deps || {}
+  const ghFn = typeof d.gh === 'function' ? d.gh : gh
+  const readToken = typeof d.readToken === 'function' ? d.readToken : async () => (await readConfig()).token
+  const maxPages = Number.isFinite(d.maxPages) && d.maxPages > 0 ? d.maxPages : MAX_BRANCH_PAGES
   const owner = url.searchParams.get('owner') || ''
   const repo = url.searchParams.get('repo') || ''
   if (owner === '' || repo === '') { sendJson(res, 400, { ok: false, error: '需要 owner 和 repo' }); return }
   if (!isValidRepoPart(owner) || !isValidRepoPart(repo)) { sendJson(res, 400, { ok: false, error: 'owner 或 repo 名称不合法' }); return }
-  const token = (await readConfig()).token
+  const token = await readToken()
   const base = '/repos/' + owner + '/' + repo
   // 仓库信息和第一页分支互不依赖，可并行请求；后续页仅在满 100 条时继续拉取。
   const [info, list] = await Promise.all([
-    gh(base, { token }),
-    gh(base + '/branches?per_page=100&page=1', { token }),
+    ghFn(base, { token }),
+    ghFn(base + '/branches?per_page=100&page=1', { token }),
   ])
   if (info.ok !== true) { sendGhFailure(res, info); return }
   if (!info.data || typeof info.data !== 'object') { sendJson(res, 502, { ok: false, error: 'GitHub 返回了无法识别的仓库信息' }); return }
@@ -1039,9 +1078,9 @@ async function handleBranches(url, res) {
   let rows = list.ok === true ? list.data.slice() : []
   let lastLen = rows.length
   let page = 1
-  while (list.ok === true && lastLen >= 100 && page < MAX_BRANCH_PAGES) {
+  while (list.ok === true && lastLen >= 100 && page < maxPages) {
     page++
-    const next = await gh(base + '/branches?per_page=100&page=' + page, { token })
+    const next = await ghFn(base + '/branches?per_page=100&page=' + page, { token })
     if (next.ok !== true) {
       sendGhFailure(res, next, { defaultBranch: typeof info.data.default_branch === 'string' ? info.data.default_branch : '', empty: false, branches: [] })
       return
@@ -1060,20 +1099,23 @@ async function handleBranches(url, res) {
     defaultBranch: typeof info.data.default_branch === 'string' ? info.data.default_branch : '',
     empty,
     branches,
-    truncated: page >= MAX_BRANCH_PAGES && lastLen >= 100,
+    truncated: page >= maxPages && lastLen >= 100,
   })
 }
 
-async function handleCommits(url, res) {
+async function handleCommits(url, res, deps) {
+  const d = deps || {}
+  const ghFn = typeof d.gh === 'function' ? d.gh : gh
+  const readToken = typeof d.readToken === 'function' ? d.readToken : async () => (await readConfig()).token
   const owner = url.searchParams.get('owner') || ''
   const repo = url.searchParams.get('repo') || ''
   const branch = url.searchParams.get('branch') || ''
   if (owner === '' || repo === '') { sendJson(res, 400, { ok: false, error: '需要 owner 和 repo' }); return }
   if (!isValidRepoPart(owner) || !isValidRepoPart(repo)) { sendJson(res, 400, { ok: false, error: 'owner 或 repo 名称不合法' }); return }
   if (branch !== '' && !isValidBranchName(branch)) { sendJson(res, 400, { ok: false, error: '分支名不合法' }); return }
-  const token = (await readConfig()).token
+  const token = await readToken()
   const q = '/repos/' + owner + '/' + repo + '/commits?per_page=10' + (branch === '' ? '' : '&sha=' + encodeURIComponent(branch))
-  const run = await gh(q, { token })
+  const run = await ghFn(q, { token })
   if (run.ok !== true) { sendGhFailure(res, run, { empty: run.code === 409 }); return }
   if (!Array.isArray(run.data)) { sendJson(res, 502, { ok: false, error: 'GitHub 返回了无法识别的提交列表' }); return }
   sendJson(res, 200, {
@@ -1084,6 +1126,127 @@ async function handleCommits(url, res) {
       date: row.commit && row.commit.author ? row.commit.author.date : '',
       author: row.commit && row.commit.author ? row.commit.author.name : '',
     })),
+  })
+}
+
+async function loadRemoteTreeMap(callGh, base, sha, signal) {
+  if (typeof sha !== 'string' || sha === '') return null
+  try {
+    const res = await callGh(base + '/git/trees/' + encodeURIComponent(sha) + '?recursive=1', { signal })
+    if (res.ok !== true || !res.data || Array.isArray(res.data.tree) === false || res.data.truncated === true) return null
+    const map = new Map()
+    for (const row of res.data.tree) {
+      if (row && row.type === 'blob' && typeof row.path === 'string' && typeof row.sha === 'string') map.set(row.path, row.sha)
+    }
+    return map
+  } catch (error) {
+    return null
+  }
+}
+
+async function previewPush(input, options) {
+  const opts = options || {}
+  const callGh = typeof opts.gh === 'function' ? opts.gh : gh
+  const signal = opts.signal
+  const owner = typeof input.owner === 'string' ? input.owner : ''
+  const repo = typeof input.repo === 'string' ? input.repo : ''
+  const branch = typeof input.branch === 'string' && input.branch !== '' ? input.branch : 'main'
+  const dir = typeof input.dir === 'string' ? input.dir : ''
+  const fail = (error, extra) => Object.assign({ ok: false, error, remoteChanged: false }, extra || {})
+  if (owner === '' || repo === '' || dir === '') return fail('需要 owner、repo 和本地目录 dir', { httpStatus: 400 })
+  if (!isValidRepoPart(owner) || !isValidRepoPart(repo)) return fail('owner 或 repo 名称不合法', { httpStatus: 400 })
+  if (!isValidBranchName(branch)) return fail('分支名不合法：不能包含 ..、控制字符、空格或 Git 禁止的符号，也不能以 / 或 .lock 结尾', { httpStatus: 400 })
+  if (!isLocalAbsolutePath(dir)) return fail('本地目录必须是本机磁盘的绝对路径（不支持网络共享 UNC 路径）', { httpStatus: 400 })
+  let dirInfo = null
+  try { dirInfo = await stat(dir) } catch (error) { dirInfo = null }
+  if (dirInfo === null) return fail('本地目录不存在：' + dir, { httpStatus: 400 })
+  if (dirInfo.isDirectory() !== true) return fail('本地路径不是目录：' + dir, { httpStatus: 400 })
+  const collected = await collectFiles(dir, MAX_FILES)
+  if (collected.files.length === 0) return fail('目录里没有可提交的文件（可能全是 node_modules / 空目录）', { httpStatus: 400, skipped: collected.skipped })
+
+  let authToken = opts.token
+  if (authToken === undefined && typeof opts.gh !== 'function') authToken = (await readConfig()).token
+  const ghCall = typeof opts.gh === 'function'
+    ? opts.gh
+    : (path, callOpts) => gh(path, Object.assign({}, callOpts || {}, { token: authToken }))
+  const base = '/repos/' + owner + '/' + repo
+  const encodePath = (name) => name.split('/').map(encodeURIComponent).join('/')
+  const headPath = base + '/git/ref/heads/' + encodePath(branch)
+  const head = await ghCall(headPath, { signal })
+  let baseTree = ''
+  let remoteSha = ''
+  let empty = false
+  let newBranch = false
+  if (head.ok === true) {
+    remoteSha = head.data.object.sha
+    const commit = await ghCall(base + '/git/commits/' + remoteSha, { signal })
+    if (commit.ok !== true) return Object.assign({ ok: false, error: '读取分支最新 commit 失败：' + (commit.error || '未知错误'), kind: commit.kind, httpStatus: ghFailureHttpStatus(commit) }, {})
+    baseTree = commit.data.tree.sha
+  } else if (head.code === 409 || head.code === 404) {
+    const info = await ghCall(base, { signal })
+    if (info.ok !== true) return Object.assign({ ok: false, error: '读取仓库失败：' + (info.error || '未知错误'), kind: info.kind, httpStatus: ghFailureHttpStatus(info) }, {})
+    empty = info.data.size === 0
+    if (!empty) {
+      const defaultBranch = typeof info.data.default_branch === 'string' ? info.data.default_branch : ''
+      if (defaultBranch === '') return fail('分支不存在，而且仓库没有默认分支：' + branch, { httpStatus: 404 })
+      const def = await ghCall(base + '/git/ref/heads/' + encodePath(defaultBranch), { signal })
+      if (def.ok !== true) return Object.assign({ ok: false, error: '读取默认分支 ' + defaultBranch + ' 失败：' + (def.error || '未知错误'), kind: def.kind, httpStatus: ghFailureHttpStatus(def) }, {})
+      remoteSha = def.data.object.sha
+      const parent = await ghCall(base + '/git/commits/' + remoteSha, { signal })
+      if (parent.ok !== true) return Object.assign({ ok: false, error: '读取默认分支 ' + defaultBranch + ' 的最新 commit 失败：' + (parent.error || '未知错误'), kind: parent.kind, httpStatus: ghFailureHttpStatus(parent) }, {})
+      baseTree = parent.data.tree.sha
+      newBranch = true
+    }
+  } else {
+    return Object.assign({ ok: false, error: '读取分支失败：' + (head.error || '未知错误'), kind: head.kind, httpStatus: ghFailureHttpStatus(head) }, {})
+  }
+
+  const remoteTree = empty ? new Map() : await loadRemoteTreeMap(ghCall, base, baseTree, signal)
+  if (!empty && remoteTree === null) {
+    return fail('无法读取远端完整文件树，暂时无法生成可靠的推送预览；不会修改远端。请稍后重试。', { httpStatus: 502 })
+  }
+  const added = []
+  const modified = []
+  const unchanged = []
+  const unreadable = []
+  const localPaths = new Set()
+  for (const file of collected.files) {
+    localPaths.add(file.path)
+    let content
+    try { content = await readRegularFileBounded(file.abs) } catch (error) {
+      unreadable.push({ path: file.path, reason: error && error.code === 'FILE_TOO_LARGE' ? '文件在扫描后变大，超过 100MB 上限' : '读不到文件' })
+      continue
+    }
+    const remoteBlob = remoteTree.get(file.path)
+    if (!remoteBlob) added.push(file.path)
+    else if (remoteBlob === gitBlobSha(content)) unchanged.push(file.path)
+    else modified.push(file.path)
+  }
+  const remoteOnly = []
+  for (const remotePath of remoteTree.keys()) {
+    if (!localPaths.has(remotePath)) remoteOnly.push(remotePath)
+  }
+  added.sort(); modified.sort(); unchanged.sort(); remoteOnly.sort(); unreadable.sort((a, b) => a.path.localeCompare(b.path))
+  return {
+    ok: true, owner, repo, branch, empty, newBranch, remoteSha: remoteSha || null,
+    files: collected.files.length, added, modified, unchanged: unchanged.length, unchangedFiles: unchanged.length,
+    remoteOnly, skipped: collected.skipped, unreadable, localIncomplete: collected.overflow === true,
+    remoteChanged: false,
+  }
+}
+
+async function handlePushPreview(req, res, runPreview = previewPush) {
+  const body = await readJson(req, 64 * 1024)
+  if (body.ok !== true) { sendJson(res, 400, { ok: false, error: body.error }); return }
+  let result
+  try { result = await runPreview(body.value || {}, {}) } catch (error) {
+    const detail = String((error && error.message) || error)
+    console.error('[github-desk] 推送预览失败：' + detail)
+    result = { ok: false, error: '推送预览失败，请稍后重试', httpStatus: 500 }
+  }
+  if (result && result.ok === true) { sendJson(res, 200, result); return }
+  sendJson(res, (result && result.httpStatus) || 502, {
+    ok: false, error: (result && result.error) || '推送预览失败', kind: result && result.kind,
   })
 }
 
@@ -1228,23 +1391,16 @@ async function pushProject(input, options) {
   let uploadedCount = 0
   let unchangedCount = 0
   // 读取远端现有 tree 用于增量复用；任何读取/截断/异常都安全回退到全量上传。
-  async function loadRemoteTree(sha) {
-    if (typeof sha !== 'string' || sha === '') return null
-    try {
-      const res = await callGh(base + '/git/trees/' + encodeURIComponent(sha) + '?recursive=1', { signal })
-      if (res.ok !== true || !res.data || Array.isArray(res.data.tree) === false || res.data.truncated === true) return null
-      const map = new Map()
-      for (const row of res.data.tree) {
-        if (row && row.type === 'blob' && typeof row.path === 'string' && typeof row.sha === 'string') map.set(row.path, row.sha)
-      }
-      return map
-    } catch (error) {
-      return null
-    }
-  }
   const remoteTree = remaining.length > 0 && typeof baseTree === 'string' && baseTree !== ''
-    ? await loadRemoteTree(baseTree)
+    ? await loadRemoteTreeMap(callGh, base, baseTree, signal)
     : null
+  const localPaths = new Set(files.map((file) => file.path))
+  const remoteOnly = remoteTree ? Array.from(remoteTree.keys()).filter((remotePath) => !localPaths.has(remotePath)).sort() : []
+  if (input.mirrorDelete === true && isEmpty !== true) {
+    if (collected.overflow === true) return badRequest('本地文件超过单次推送上限，已取消镜像删除且未修改远端。')
+    if (remoteTree === null) return fail('无法读取远端完整文件树，已取消镜像删除且未修改远端。请稍后重试。', { skipped: excluded })
+    for (const remotePath of remoteOnly) entries.push({ path: remotePath, mode: '100644', type: 'blob', sha: null })
+  }
   let cursor = 0
   while (cursor < remaining.length) {
     if (signal && signal.aborted) {
@@ -1363,6 +1519,8 @@ async function pushProject(input, options) {
   return success(commit.data.sha, {
     uploadedFiles: uploadedCount + (bootstrap ? 1 : 0),
     unchangedFiles: unchangedCount,
+    deletedFiles: input.mirrorDelete === true ? remoteOnly.length : 0,
+    deleted: input.mirrorDelete === true ? remoteOnly : [],
   })
 }
 
@@ -1612,7 +1770,7 @@ async function handle(req, res) {
 
   if (path === '/github-desk/status') {
     if (method !== 'GET' && method !== 'HEAD') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return }
-    await handleStatus(res)
+    await handleStatus(res, undefined, { force: url.searchParams.get('refresh') === '1' })
     return
   }
   if (path === '/github-desk/token' || path === '/github-desk/token/clear') {
@@ -1647,6 +1805,12 @@ async function handle(req, res) {
     if (method !== 'POST') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return }
     if (!isSameOrigin(req)) { sendJson(res, 403, { ok: false, error: 'cross-origin request rejected' }); return }
     await handlePush(req, res)
+    return
+  }
+  if (path === '/github-desk/push-preview') {
+    if (method !== 'POST') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return }
+    if (!isSameOrigin(req)) { sendJson(res, 403, { ok: false, error: 'cross-origin request rejected' }); return }
+    await handlePushPreview(req, res)
     return
   }
   if (path === '/github-desk/push-cancel') {
@@ -1705,8 +1869,8 @@ export function apply(ctx) {
 export const __testing = {
   collectFiles, guardedHandle, mergeValidatedProfile, saveConfig, readConfig, readConfigDetailed, inspectProject, lookupMarketStatus,
   isValidRepoPart, isValidBranchName, isLocalAbsolutePath, isValidPackageName, isValidPackageVersion, readRegularFileBounded, makeLazyModuleLoader,
-  httpsFetch, isSameOrigin, githubHttpError, retryAfterSeconds, pushProject, handleStatus, handlePush, handlePushCancel, handlePushStatus,
-  handleRepos, handleBranches, handleCommits, handleToken, ghPagedList, githubAgent, ghFailureHttpStatus,
+  httpsFetch, isSameOrigin, githubHttpError, retryAfterSeconds, pushProject, previewPush, handlePushPreview, handleStatus, handlePush, handlePushCancel, handlePushStatus,
+  handleRepos, handleBranches, handleCommits, handleToken, ghPagedList, githubAgent, ghFailureHttpStatus, gh,
   isSensitiveFileName, sizedAvatarUrl, sniffImageType, gitBlobSha,
   pushJobs, pendingPushCancels,
   setSecretStoreForTests(store) { secretStore = store; tokenCache = null; statusVerifyCache = null },

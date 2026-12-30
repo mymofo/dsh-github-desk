@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { Readable } from 'node:stream'
+import { EventEmitter } from 'node:events'
 import { pathToFileURL } from 'node:url'
 import { createSecretStore } from './secret-store.js'
 
@@ -18,6 +19,7 @@ try {
     collectFiles, guardedHandle, mergeValidatedProfile, saveConfig, readConfig, inspectProject, lookupMarketStatus,
     isValidRepoPart, isValidBranchName, makeLazyModuleLoader,
     sniffImageType, sizedAvatarUrl, isSensitiveFileName, ghFailureHttpStatus, gitBlobSha, ghPagedList,
+    handleRepos, handleBranches, handleCommits, gh, httpsFetch,
   } = mod.__testing
   const configPath = join(temp, 'github-desk.json')
   let unsealCalls = 0
@@ -531,6 +533,110 @@ try {
     assert.equal(failed.run.kind, 'rate_limit')
     assert.equal(failed.run.retryAfter, 30)
     console.log('PASS  paginated lists append page params, stop early, report truncation and propagate failures')
+  }
+
+  // 10. Repository/branch/commit handlers accept injected gh + readToken and map failures to HTTP statuses.
+  {
+    const tokenDep = { readToken: async () => 'fixture-token' }
+    const rateLimited = makeRes()
+    await handleRepos(rateLimited, {
+      ...tokenDep,
+      gh: async (path, opts) => {
+        assert.equal(opts.token, 'fixture-token')
+        if (path.includes('page=2')) return { ok: false, code: 429, kind: 'rate_limit', retryAfter: 42, error: 'GitHub 请求被限流' }
+        return { ok: true, data: Array.from({ length: 100 }, (_, i) => ({ full_name: 'mymofo/r' + i, name: 'r' + i, owner: { login: 'mymofo' }, private: false, default_branch: 'main' })) }
+      },
+      maxPages: 3,
+    })
+    assert.equal(rateLimited.status, 429)
+    assert.equal(JSON.parse(rateLimited.body).kind, 'rate_limit')
+    assert.equal(JSON.parse(rateLimited.body).retryAfter, 42)
+
+    const branchRes = makeRes()
+    await handleBranches(new URL('http://localhost/github-desk/branches?owner=mymofo&repo=dsh-github-desk'), branchRes, {
+      ...tokenDep,
+      gh: async (path) => {
+        if (path === '/repos/mymofo/dsh-github-desk') return { ok: true, data: { size: 10, default_branch: 'main' } }
+        if (/[?&]page=1(?:&|$)/.test(path)) return { ok: true, data: Array.from({ length: 100 }, (_, i) => ({ name: 'b' + i })) }
+        return { ok: false, code: 403, kind: 'rate_limit', retryAfter: 7, error: 'secondary rate limit' }
+      },
+      maxPages: 3,
+    })
+    assert.equal(branchRes.status, 429, 'later branch page failure is an explicit error, not silent truncation')
+    assert.equal(JSON.parse(branchRes.body).kind, 'rate_limit')
+    assert.equal(JSON.parse(branchRes.body).retryAfter, 7)
+
+    const commitRes = makeRes()
+    await handleCommits(new URL('http://localhost/github-desk/commits?owner=mymofo&repo=dsh-github-desk&branch=main'), commitRes, {
+      ...tokenDep,
+      gh: async () => ({ ok: false, code: 401, kind: 'auth', error: 'GitHub token 无效或已过期' }),
+    })
+    assert.equal(commitRes.status, 401)
+    assert.equal(JSON.parse(commitRes.body).kind, 'auth')
+
+    const timeoutRes = makeRes()
+    await handleCommits(new URL('http://localhost/github-desk/commits?owner=mymofo&repo=dsh-github-desk'), timeoutRes, {
+      ...tokenDep,
+      gh: async () => ({ ok: false, code: 0, kind: 'timeout', error: '连不上 api.github.com：请求超时' }),
+    })
+    assert.equal(timeoutRes.status, 504)
+    assert.equal(JSON.parse(timeoutRes.body).kind, 'timeout')
+    console.log('PASS  list handlers use injectable dependencies and map 429/401/timeout/pagination failures')
+  }
+
+  // 11. gh retries idempotent GET 5xx/network with backoff, but never retries 401/429 or writes.
+  {
+    let calls = 0
+    const responses = [
+      { ok: false, status: 502, headers: { get: () => null }, text: async () => 'bad gateway' },
+      { ok: true, status: 200, headers: { get: () => null }, text: async () => '{"login":"retry-ok"}' },
+    ]
+    const ok = await gh('/user', { token: 'tok', transport: async () => responses[calls++], retry: 1 })
+    assert.equal(ok.ok, true)
+    assert.equal(ok.data.login, 'retry-ok')
+    assert.equal(calls, 2)
+
+    calls = 0
+    const auth = await gh('/user', { token: 'tok', transport: async () => { calls++; return { ok: false, status: 401, headers: { get: () => null }, text: async () => '{"message":"Bad credentials"}' } } })
+    assert.equal(auth.ok, false)
+    assert.equal(auth.kind, 'auth')
+    assert.equal(calls, 1, '401 is never retried')
+
+    calls = 0
+    const post = await gh('/repos/o/r/git/blobs', { token: 'tok', method: 'POST', body: { content: 'x' }, transport: async () => { calls++; return { ok: false, status: 502, headers: { get: () => null }, text: async () => 'bad' } } })
+    assert.equal(post.ok, false)
+    assert.equal(calls, 1, 'write requests are never retried')
+    console.log('PASS  gh retries idempotent GET 5xx only and never retries 401/429 or POST')
+  }
+
+  // 12. httpsFetch writes segmented bodyParts in order with an exact byte content-length.
+  {
+    let recorded = null
+    const fakeRequest = (opts, onResponse) => {
+      const req = new EventEmitter()
+      const chunks = []
+      req.setTimeout = () => {}
+      req.destroy = (error) => { if (error) req.emit('error', error) }
+      req.write = (chunk) => { chunks.push(Buffer.from(chunk)) }
+      req.end = () => {
+        recorded = { headers: opts.headers, body: Buffer.concat(chunks) }
+        const res = new EventEmitter()
+        res.statusCode = 200
+        res.headers = {}
+        res.destroy = () => {}
+        onResponse(res)
+        res.emit('data', Buffer.from('ok'))
+        res.emit('end')
+      }
+      return req
+    }
+    const parts = ['{"content":"', '你好abc', '","encoding":"base64"}']
+    const res = await httpsFetch('https://example.test/upload', { method: 'POST', headers: {}, body: parts, request: fakeRequest })
+    assert.equal(await res.text(), 'ok')
+    const expected = Buffer.concat(parts.map((part) => Buffer.from(part)))
+    assert.equal(recorded.headers['content-length'], expected.length)
+    assert.deepEqual(recorded.body, expected)
+    console.log('PASS  httpsFetch segmented bodyParts writes exact body and content-length')
   }
 } finally {
   if (previousHome === undefined) delete process.env.DSH_HOME

@@ -1722,7 +1722,7 @@ test("推送连接中断后按同一操作号等待状态回执，期间保持�
     let checks = 0;
     let pushCalls = 0;
     const rt = createClient(async (path) => {
-      if (path === "/github-desk/status") return { json: STATUS_ON };
+      if (path === "/github-desk/status" || path === "/github-desk/status?refresh=1") return { json: STATUS_ON };
       if (path === "/github-desk/repos") return { json: { ok: true, repos: REPOS } };
       if (path.startsWith("/github-desk/branches?")) return { json: { ok: true, defaultBranch: "main", branches: ["main"], empty: false } };
       if (path === "/github-desk/push") {
@@ -1762,7 +1762,7 @@ test("推送状态查询 404 时保留未确认结果，刷新核对之前不能
     let pushCalls = 0;
     let statusCalls = 0;
     const rt = createClient(async (path) => {
-      if (path === "/github-desk/status") return { json: STATUS_ON };
+      if (path === "/github-desk/status" || path === "/github-desk/status?refresh=1") return { json: STATUS_ON };
       if (path === "/github-desk/repos") return { json: { ok: true, repos: REPOS } };
       if (path.startsWith("/github-desk/branches?")) return { json: { ok: true, defaultBranch: "main", branches: ["main"], empty: false } };
       if (path === "/github-desk/push") {
@@ -1822,6 +1822,101 @@ test("清除 token 同时清掉表单里尚未保存的草稿", async () => {
     const fresh = rt.find((n) => n.tag === "input" && n.props.type === "password", "first-connect token input");
     assert.equal(fresh.props.value, "", "unsaved token draft is cleared with the saved credential");
     assert.ok(!rt.hasText("github_pat_should_not_survive_clear"));
+  } finally { rt.unmount(); }
+});
+
+test("预览改动、镜像删除二次确认、无改动回执与 401 自动刷新状态", async () => {
+  let pushCalls = 0;
+  let statusCalls = 0;
+  const rt = createClient(async (path, call) => {
+    if (path === "/github-desk/status") { statusCalls++; return { json: STATUS_ON }; }
+    if (path === "/github-desk/repos") return { json: { ok: true, repos: REPOS } };
+    if (path.startsWith("/github-desk/branches?")) return { json: { ok: true, defaultBranch: "main", branches: ["main"], empty: false } };
+    if (path === "/github-desk/push-preview") {
+      assert.equal(call.method, "POST");
+      assert.deepEqual(call.body, { owner: "mymofo", repo: "dsh-github-desk", branch: "main", dir: "C:/tmp/project" });
+      return { json: { ok: true, added: ["new.txt"], modified: ["a.txt"], unchangedFiles: 2, remoteOnly: ["old.txt", "legacy/old2.txt"], skipped: [{ path: ".env", reason: "敏感文件" }], unreadable: [], localIncomplete: false } };
+    }
+    if (path === "/github-desk/push") {
+      pushCalls++;
+      if (pushCalls === 1) return { json: { ok: true, unchanged: true, unchangedFiles: 2, files: 2, sha: "abcdef1234567890", skipped: [{ path: ".env", reason: "敏感文件" }] } };
+      return { status: 401, json: { ok: false, kind: "auth", error: "GitHub token 无效或已过期" } };
+    }
+    throw new Error("unexpected fetch " + path);
+  }, { storage: { [AVATAR_CACHE]: JSON.stringify({ login: "mymofo", avatar: "x", avatarData: DATA_AVATAR }) } });
+  try {
+    rt.click(rt.find((n) => n.tag === "button" && n.props["aria-label"] === "打开 GitHub 工作台"));
+    await rt.waitFor(() => { const trigger = rt.findAll((n) => n.props.role === "combobox")[0]; return trigger && trigger.props.disabled === false; }, "repos loaded");
+    rt.click(rt.find((n) => n.props.role === "combobox"));
+    rt.click(rt.find((n) => n.props.role === "option" && rt.textOf(n).includes("mymofo/dsh-github-desk")));
+    await rt.waitFor(() => { const b = rt.findAll((n) => n.tag === "input" && n.props.list === "dsh-gd-branch-list")[0]; return b && b.props.value === "main"; }, "branches loaded");
+    rt.change(rt.find((n) => n.tag === "input" && String(n.props.placeholder || "").startsWith("D:/path/to/")), "C:/tmp/project");
+    assert.equal(rt.button("预览改动").props.disabled, false);
+    rt.click(rt.button("预览改动"));
+    await rt.waitFor(() => rt.hasText("推送前预览"), "preview shown");
+    assert.ok(rt.hasText("新增 1 · 修改 1 · 未变 2 · 远端多余 2 · 主动排除 1"));
+    assert.ok(rt.hasText("镜像删除远端多余文件（2 项）；默认关闭，勾选后推送前会再次确认。"));
+    const checkbox = rt.find((n) => n.tag === "input" && n.props.type === "checkbox", "mirror delete checkbox");
+    assert.equal(checkbox.props.checked, false, "mirror delete is off by default");
+    checkbox.props.onChange({ target: { checked: true } });
+    rt.flush();
+    assert.equal(rt.find((n) => n.tag === "input" && n.props.type === "checkbox").props.checked, true);
+    let confirmMessage = "";
+    window.confirm = (message) => { confirmMessage = message; return false; };
+    rt.click(rt.button("推送到 GitHub"));
+    assert.equal(pushCalls, 0, "cancelling confirmation must not send a push request");
+    assert.ok(confirmMessage.includes("old.txt"));
+    assert.ok(rt.hasText("已取消本次镜像删除；远端文件不会删除"));
+    window.confirm = () => true;
+    rt.click(rt.button("推送到 GitHub"));
+    await rt.waitFor(() => rt.hasText("没有改动：2 个文件与远端一致，无需新建提交，未包含 1 项（已主动排除） · abcdef1"), "unchanged receipt");
+    const firstPush = rt.calls.filter((c) => c.path === "/github-desk/push").at(-1);
+    assert.equal(firstPush.body.mirrorDelete, true);
+    assert.ok(!rt.hasText("推送前预览"), "preview clears after a finished push");
+    const beforeStatus = statusCalls;
+    rt.click(rt.button("推送到 GitHub"));
+    await rt.waitFor(() => statusCalls > beforeStatus && rt.hasText("推送失败：GitHub token 无效或已过期"), "401 refreshes status");
+    const secondPush = rt.calls.filter((c) => c.path === "/github-desk/push").at(-1);
+    assert.equal(secondPush.body.mirrorDelete, undefined, "default push never asks to delete remote files");
+    assert.equal(statusCalls, beforeStatus + 1);
+  } finally {
+    delete window.confirm;
+    rt.unmount();
+  }
+});
+
+test("刷新仓库先强制校验状态，429 限流后按钮冷却并禁止连续操作", async () => {
+  let statusCalls = 0;
+  let reposCalls = 0;
+  const rt = createClient(async (path) => {
+    if (path === "/github-desk/status") { statusCalls++; return { json: STATUS_ON }; }
+    if (path === "/github-desk/status?refresh=1") { statusCalls++; return { json: STATUS_ON }; }
+    if (path === "/github-desk/repos") {
+      reposCalls++;
+      if (reposCalls === 1) return { json: { ok: true, repos: REPOS } };
+      return { status: 429, json: { ok: false, kind: "rate_limit", retryAfter: 30, error: "GitHub 请求被限流，请稍后重试" } };
+    }
+    throw new Error("unexpected fetch " + path);
+  }, { storage: { [AVATAR_CACHE]: JSON.stringify({ login: "mymofo", avatar: "x", avatarData: DATA_AVATAR }) } });
+  try {
+    rt.click(rt.find((n) => n.tag === "button" && n.props["aria-label"] === "打开 GitHub 工作台"));
+    await rt.waitFor(() => { const trigger = rt.findAll((n) => n.props.role === "combobox")[0]; return trigger && trigger.props.disabled === false; }, "repos loaded");
+    const refreshButton = () => rt.find((n) => n.tag === "button" && n.props.title === "刷新仓库列表并重新校验 token 状态", "refresh button");
+    assert.equal(rt.textOf(refreshButton()), "刷新");
+    rt.click(refreshButton());
+    await rt.waitFor(() => reposCalls === 2 && rt.hasText("读取仓库失败：GitHub 请求被限流，请稍后重试"), "rate limit surfaced");
+    assert.deepEqual(rt.calls.map((c) => c.method + " " + c.path), [
+      "GET /github-desk/status", "GET /github-desk/repos",
+      "GET /github-desk/status?refresh=1", "GET /github-desk/repos",
+    ], "refresh validates the token with a forced status check before reloading repos");
+    assert.equal(refreshButton().props.disabled, true);
+    assert.match(rt.textOf(refreshButton()), /^冷却 (29|30)s$/);
+    const pushButton = rt.find((n) => n.tag === "button" && /^冷却中 (29|30)s$/.test(rt.textOf(n)), "cooling push button");
+    assert.equal(pushButton.props.disabled, true);
+    const countBefore = rt.calls.length;
+    rt.click(refreshButton());
+    rt.flush();
+    assert.equal(rt.calls.length, countBefore, "clicking during cooldown sends no new request");
   } finally { rt.unmount(); }
 });
 
