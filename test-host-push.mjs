@@ -13,6 +13,7 @@ try {
   const mod = await import(pathToFileURL(join(process.cwd(), 'index.js')).href + '?push=' + Date.now())
   const {
     pushProject, handlePush, handlePushCancel, handlePushStatus, pushJobs, pendingPushCancels,
+    gitBlobSha, collectFiles, isSensitiveFileName,
   } = mod.__testing
 
   const projectDir = join(root, 'project')
@@ -292,6 +293,86 @@ try {
   assert.equal(pushJobs.has(retainedOp), true)
   assert.equal(pushJobs.size, 100)
   console.log('PASS  status, cancel, and idempotent replay preserve completed receipts at the map cap')
+
+  // 11. Incremental push: identical local Git blob SHA-1 reuses remote blobs, skips no-op commits,
+  // and falls back to full upload if the recursive tree is truncated/unavailable.
+  const treePath = 'GET ' + base + '/git/trees/parent-tree?recursive=1'
+  const aSha = gitBlobSha(Buffer.from('alpha\n'))
+  const bSha = gitBlobSha(Buffer.from('beta\n'))
+  {
+    const incCalls = []
+    const ghInc = normalGh({
+      [treePath]: {
+        ok: true,
+        data: { truncated: false, tree: [
+          { path: 'a.txt', type: 'blob', sha: aSha },
+          { path: 'docs/b.md', type: 'blob', sha: bSha },
+        ] },
+      },
+    })
+    const unchanged = await pushProject(input, { gh: async (path, opts = {}) => { incCalls.push((opts.method || 'GET') + ' ' + path); return ghInc(path, opts) } })
+    assert.equal(unchanged.ok, true)
+    assert.equal(unchanged.unchanged, true)
+    assert.equal(unchanged.remoteChanged, false)
+    assert.equal(unchanged.sha, 'parent-sha')
+    assert.equal(unchanged.files, 2)
+    assert.equal(unchanged.unchangedFiles, 2)
+    assert.equal(unchanged.uploadedFiles, 0)
+    assert.equal(incCalls.filter((line) => line === 'POST ' + base + '/git/blobs').length, 0)
+    assert.equal(incCalls.some((line) => line.startsWith('POST ' + base + '/git/') || line.startsWith('PATCH ')), false)
+    console.log('PASS  incremental push skips unchanged blobs and creates no empty commit')
+  }
+  {
+    const partialGh = normalGh({
+      [treePath]: {
+        ok: true,
+        data: { truncated: false, tree: [{ path: 'a.txt', type: 'blob', sha: aSha }] },
+      },
+      ['POST ' + base + '/git/trees']: (path, opts) => {
+        assert.equal(opts.body.tree.length, 1)
+        assert.equal(opts.body.tree[0].path, 'docs/b.md')
+        return { ok: true, data: { sha: 'new-tree' } }
+      },
+    })
+    let blobPosts = 0
+    const changed = await pushProject(input, { gh: async (path, opts = {}) => {
+      if ((opts.method || 'GET') === 'POST' && path === base + '/git/blobs') blobPosts++
+      return partialGh(path, opts)
+    } })
+    assert.equal(changed.ok, true)
+    assert.equal(changed.unchanged, undefined)
+    assert.equal(changed.remoteChanged, true)
+    assert.equal(changed.uploadedFiles, 1)
+    assert.equal(changed.unchangedFiles, 1)
+    assert.equal(blobPosts, 1)
+    console.log('PASS  incremental push uploads only changed files and commits the partial tree')
+  }
+  {
+    const fallback = await pushProject(input, { gh: normalGh({
+      [treePath]: { ok: true, data: { truncated: true, tree: [] } },
+    }) })
+    assert.equal(fallback.ok, true)
+    assert.equal(fallback.sha, 'new-commit')
+    assert.equal(fallback.uploadedFiles, 2)
+    assert.equal(fallback.unchangedFiles, 0)
+    console.log('PASS  truncated remote tree falls back to full upload without failing the push')
+  }
+
+  // 12. Sensitive files are excluded automatically with a clear skipped reason; safe examples remain publishable.
+  const sensitiveDir = join(root, 'sensitive')
+  await mkdir(sensitiveDir, { recursive: true })
+  for (const name of ['.env', '.env.local', '.npmrc', 'id_rsa', 'cert.pem', 'client_secret_1.json', '.env.example', 'README.md']) {
+    await writeFile(join(sensitiveDir, name), 'fixture\n')
+  }
+  const collected = await collectFiles(sensitiveDir, 100)
+  const collectedNames = collected.files.map((row) => row.path).sort()
+  assert.deepEqual(collectedNames, ['.env.example', 'README.md'])
+  assert.equal(collected.skipped.length, 6)
+  assert.equal(collected.skipped.every((row) => /敏感文件/.test(row.reason)), true)
+  assert.equal(isSensitiveFileName('.env.production'), true)
+  assert.equal(isSensitiveFileName('service-account-prod.json'), true)
+  assert.equal(isSensitiveFileName('.env.example'), false)
+  console.log('PASS  sensitive files are excluded automatically and listed in skipped with a reason')
 
   pushJobs.clear()
   pendingPushCancels.clear()

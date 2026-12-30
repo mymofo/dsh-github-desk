@@ -17,6 +17,7 @@ try {
   const {
     collectFiles, guardedHandle, mergeValidatedProfile, saveConfig, readConfig, inspectProject, lookupMarketStatus,
     isValidRepoPart, isValidBranchName, makeLazyModuleLoader,
+    sniffImageType, sizedAvatarUrl, isSensitiveFileName, ghFailureHttpStatus, gitBlobSha, ghPagedList,
   } = mod.__testing
   const configPath = join(temp, 'github-desk.json')
   let unsealCalls = 0
@@ -257,6 +258,15 @@ try {
   console.log('PASS  legacy migration and concurrent clear are serialized so old credentials cannot be resurrected')
 
   // 4. Unexpected handler errors return a generic 500 instead of leaking details or killing the request.
+  const isSameOrigin = mod.__testing.isSameOrigin
+  assert.equal(isSameOrigin({ headers: { origin: 'http://localhost', host: 'localhost' } }), true, 'normal same-origin browser request')
+  assert.equal(isSameOrigin({ headers: { host: '127.0.0.1:3080', 'content-type': 'application/json', 'x-dsh-github-desk-request': '1' } }), true, 'DSH Desktop proxy strips Origin; marker + JSON + loopback Host is accepted')
+  assert.equal(isSameOrigin({ headers: { host: '127.0.0.1:3080', 'content-type': 'application/json' } }), false, 'missing marker stays rejected')
+  assert.equal(isSameOrigin({ headers: { host: '127.0.0.1:3080', 'content-type': 'text/plain', 'x-dsh-github-desk-request': '1' } }), false, 'non-JSON request stays rejected')
+  assert.equal(isSameOrigin({ headers: { host: 'evil.example', 'content-type': 'application/json', 'x-dsh-github-desk-request': '1' } }), false, 'non-loopback Host stays rejected')
+  assert.equal(isSameOrigin({ headers: { origin: 'null', host: '127.0.0.1:3080', 'content-type': 'application/json', 'x-dsh-github-desk-request': '1' } }), false, 'opaque Origin stays rejected')
+  assert.equal(isSameOrigin({ headers: { origin: 'http://evil.example', host: '127.0.0.1:3080', 'content-type': 'application/json', 'x-dsh-github-desk-request': '1' } }), false, 'cross-origin Origin stays rejected')
+  console.log('PASS  write-route origin guard supports DSH Desktop proxy without weakening CSRF protection')
   const logged = []
   const originalError = console.error
   console.error = (...args) => { logged.push(args.join(' ')) }
@@ -472,6 +482,56 @@ try {
   assert.equal(wrongMarketMethod.status, 405)
   assert.equal(logged.length, loggedBeforeRoute, 'market lookup validation never logs stack leaks')
   console.log('PASS  market-status route validates input and only accepts read methods')
+
+  // 8. Avatar/transport helpers: size hint, magic sniffing, sensitive name filter and status mapping.
+  assert.equal(sizedAvatarUrl('https://avatars.githubusercontent.com/u/1?v=4'), 'https://avatars.githubusercontent.com/u/1?v=4&s=96')
+  assert.equal(sizedAvatarUrl('http://example.test/a.png'), 'http://example.test/a.png')
+  assert.equal(sniffImageType(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), 'image/png')
+  assert.equal(sniffImageType(Buffer.from([0xff, 0xd8, 0xff, 0xe0])), 'image/jpeg')
+  assert.equal(sniffImageType(Buffer.from('GIF89a......')), 'image/gif')
+  assert.equal(sniffImageType(Buffer.from('RIFFxxxxWEBP')), 'image/webp')
+  assert.equal(sniffImageType(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>')), '')
+  assert.equal(isSensitiveFileName('.env'), true)
+  assert.equal(isSensitiveFileName('.env.production'), true)
+  assert.equal(isSensitiveFileName('.env.example'), false)
+  assert.equal(isSensitiveFileName('private.pem'), true)
+  assert.equal(isSensitiveFileName('client_secret_prod.json'), true)
+  assert.equal(isSensitiveFileName('normal.json'), false)
+  assert.equal(gitBlobSha(Buffer.from('test\n')), '9daeafb9864cf43055ae93beb0afd6c7d144bfa4')
+  assert.equal(ghFailureHttpStatus({ code: 401, kind: 'auth' }), 401)
+  assert.equal(ghFailureHttpStatus({ code: 403, kind: 'permission' }), 403)
+  assert.equal(ghFailureHttpStatus({ code: 403, kind: 'rate_limit' }), 429)
+  assert.equal(ghFailureHttpStatus({ code: 404, kind: 'not_found' }), 404)
+  assert.equal(ghFailureHttpStatus({ code: 0, kind: 'timeout' }), 504)
+  assert.equal(ghFailureHttpStatus({ code: 0, kind: 'network' }), 502)
+  console.log('PASS  avatar sizing, image magic sniffing, sensitive filtering, and GitHub error status mapping')
+
+  // 9. Paginated list helper: page params, early stop, max-page truncation, and failure propagation.
+  {
+    const seen = []
+    const paged = await ghPagedList('/user/repos?per_page=100', 'tok', 5, async (path, opts) => {
+      seen.push({ path, token: opts.token })
+      const page = Number(/[?&]page=(\d+)/.exec(path)[1])
+      return { ok: true, data: Array.from({ length: page < 3 ? 100 : 5 }, (_, i) => ({ id: page * 1000 + i })) }
+    })
+    assert.equal(paged.ok, true)
+    assert.equal(paged.truncated, false)
+    assert.equal(paged.data.length, 205)
+    assert.deepEqual(seen.map((row) => row.path.split('&page=')[1]), ['1', '2', '3'])
+    assert.equal(seen.every((row) => row.token === 'tok'), true)
+    const capped = await ghPagedList('/user/repos?per_page=100', 'tok', 2, async () => ({ ok: true, data: Array.from({ length: 100 }, () => ({})) }))
+    assert.equal(capped.ok, true)
+    assert.equal(capped.truncated, true)
+    assert.equal(capped.data.length, 200)
+    const failed = await ghPagedList('/user/repos?per_page=100', 'tok', 4, async (path) => {
+      if (path.includes('page=2')) return { ok: false, code: 429, kind: 'rate_limit', error: 'slow down', retryAfter: 30 }
+      return { ok: true, data: Array.from({ length: 100 }, () => ({})) }
+    })
+    assert.equal(failed.ok, false)
+    assert.equal(failed.run.kind, 'rate_limit')
+    assert.equal(failed.run.retryAfter, 30)
+    console.log('PASS  paginated lists append page params, stop early, report truncation and propagate failures')
+  }
 } finally {
   if (previousHome === undefined) delete process.env.DSH_HOME
   else process.env.DSH_HOME = previousHome

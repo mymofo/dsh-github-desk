@@ -12,7 +12,7 @@ window.__ModuleLoader__.load({
     var React = require('react')
     var h = React.createElement
     var AVATAR_CACHE_KEY = 'dsh-github-desk.avatar'
-    var GH_AVATAR = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAYAAADimHc4AAAEs0lEQVR42u1dTYrbMBTOEXKEHMFH8BFyBB8hR/Dei0DxonRhUygtlCldhG7ShTub6WZooKXQUoqhpYuBgqAUY7xxeSAXj8dJZEfSe/oJvM1kHMnfJz29P0mLhYGfJM2CJM3CgQQL/5EKMoC6SdJsm6RZkaRZmaRZKyglf2bLfyP0iIqN6pgD1yqSgrfhZ0sP9DxJM6YQ9GPCeNuBa6AvkzSLJqoU1VLyPi1tBz5GGu1TZkVsFRGGAG8nEUmarYmpmjmqaW0i8CvF1oxugXdZmQJ+ZJi6maKWIuq6PrcQ+KHk5NYGrnIODoDfyYGMSuLOFHMI/L5KCjz4rpLAg2Uug98nIfQj35WZ4MFHJIFbOx780ySsVNr5Bw+ykIm6VEFA7sEVd9ZUhBc8sNMkslLvP3ryrH3+6k17fXN7T+Bv8J116wGFqCYAu3930/74dddWdXNS4H/gf4mQUciI56O+BIxu9ufvWeCHAs/AswRIWF9i9aAlU/IXr4VGvMiMgN9CTuos5xAQY4I/Z9Sfmg3IJMRzRj+zAXwiJLBJswBr9MPCqQL8PgmIi3NMfvR//vpdGfidQBukZwGW0wV2vGrwO4G2yDpnWJbPt/KnNgKgLSyLSCTUrL1jj5++1AZ+J9AmEgkBuYAbeK66CYA2yQXqbF58KS3GpNQPyN1vpp0AaBPRMQtIeb66we+ElGeMGfV0kIBijIDWE6BPxmp8Wr8GaJWwT8AGszOOWUGdbPoEbDE745gf0MmWTNrRMU/44UJMYRuRI7Gg8bgQhSoCR6Kh45YQlVIOy/MB4wRghiAcy4iNhySwfQBHcsLHfQFqBFhaFWEWAZbVBZlJgEWVcWcJCIh30uTaULG8gEll3wZVR5vnB7gmpEIRDkpJag+Ag1KQCUdPMU1B18MiO1wD4G/wHWGT82Q4ekOxk1e7t+3724+z/AF4Bp6F3yBKwIZMSnIYFf3w6Yv0UAT8JpUo6IOUJAVLaLe/1pIbhjagLTIWEPZCDCoCKymPqJ4K9MIscJowkvFj+QEEBy5GLU0EXawy7j8nbqR5fQjQinMxKiCIVUowtPJ0FdaNCmsJszw9cBl8TSQE2rcogUNkCvidQJ+1b1FSsUkPbG7TwO9Egb8Qad2mqirBrtM6khhbEt+sLcsnkJHTxRZ4B+3HFciYBZTNTQTzlE0+sOOSWaC6wApDFV3oLcdaj6uB+Lwt4HdyQYVFOfsQvzkHNtk2+iXMgrXWI8tMNjsVmKWXHVk259A+GywfSRaRvENcRZ0zjJ0uhHfWyL1tQyRQZ7P6maiG5B7cKnp0sUkBN4WBuoOyK07OrQc693lhyZn9ZUz51Sanjq+3HfwzO+zx7xBwmAD9V5kMrzDRucsRWwb5Y4Z2X3F/JjhKAJ2blBwkgJG5ixhW/qvd/uAKAfCu5O6WBNu3qpvcAQJy0tfcVnUTVXXDLAQe3onuZZ4DElZV3RQWgQ/vYsZ1tgMi1lXdlAYDD30370LnAQmwNsSGqSXG+2zP3fKGEGEf8EeIiIipppL3yV7gj5ARcNOVIY12aDtY+M9/MmLF1lPB2/CgCxASVnWzqepmy4ErJ6qUgj8LvxF6ROXPlnAgRo7qf49RVGoDX2sHAAAAAElFTkSuQmCC'
+    var GH_AVATAR = 'data:image/png;base64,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'
     var DEFAULT_AVATAR = GH_AVATAR
     var STYLE_TEXT = ".dsh-gd-btn{font:inherit;font-size:12px;font-weight:500;line-height:1.2;padding:7px 11px;border-radius:8px;border:1px solid transparent;cursor:pointer;white-space:nowrap;transition:background .15s,border-color .15s,opacity .15s;color:inherit;background:rgba(128,128,128,.13)}\n.dsh-gd-btn:hover:not(:disabled){background:rgba(128,128,128,.22)}\n.dsh-gd-btn:active:not(:disabled){transform:translateY(1px)}\n.dsh-gd-btn:focus-visible,.dsh-gd-input:focus-visible,.dsh-gd-select:focus-visible{outline:2px solid #2f81f7;outline-offset:1px}\n.dsh-gd-btn:disabled{opacity:.5;cursor:default}\n.dsh-gd-btn.primary{background:#2f81f7;color:#fff}\n.dsh-gd-btn.primary:hover:not(:disabled){background:#1f6feb}\n.dsh-gd-btn.ghost{background:transparent;border-color:rgba(128,128,128,.3)}\n.dsh-gd-btn.ghost:hover:not(:disabled){background:rgba(128,128,128,.14)}\n.dsh-gd-btn.danger{background:transparent;color:light-dark(#cf222e,#ff7b72)}\n.dsh-gd-btn.danger:hover:not(:disabled){background:rgba(207,34,46,.12)}\n.dsh-gd-icon{--dsh-gd-icon-bg:transparent}\n.dsh-gd-icon:hover{--dsh-gd-icon-bg:rgba(128,128,128,.16)}\n.dsh-gd-icon[aria-expanded=true]{--dsh-gd-icon-bg:var(--dsh-fill-strong, rgba(128,128,128,.16))}\n.dsh-gd-icon:focus-visible{outline:2px solid #2f81f7;outline-offset:1px}\n.dsh-gd-input,.dsh-gd-select{width:100%;box-sizing:border-box;font:inherit;font-size:12px;line-height:1.4;padding:7px 9px;border-radius:8px;border:1px solid rgba(128,128,128,.34);background:light-dark(rgba(255,255,255,.92),rgba(255,255,255,.045));color:inherit;transition:border-color .15s,box-shadow .15s}\n.dsh-gd-input:hover,.dsh-gd-select:hover{border-color:rgba(128,128,128,.55)}\n.dsh-gd-input:focus,.dsh-gd-select:focus{border-color:#2f81f7;box-shadow:0 0 0 3px rgba(47,129,247,.18);outline:none}\n.dsh-gd-input::placeholder{color:inherit;opacity:.42}\n.dsh-gd-input:disabled,.dsh-gd-select:disabled{opacity:.6}\n.dsh-gd-select{color-scheme:light dark;background-color:light-dark(#fff,#1f2023);appearance:none;text-align:left;cursor:pointer}\n.dsh-gd-repo-picker{position:relative}\n.dsh-gd-repo-trigger{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%}\n.dsh-gd-repo-trigger-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.dsh-gd-repo-chevron{flex:0 0 auto;opacity:.65;transition:transform .15s}\n.dsh-gd-repo-trigger[aria-expanded=\"true\"] .dsh-gd-repo-chevron{transform:rotate(180deg)}\n.dsh-gd-repo-popover{position:fixed;z-index:72;box-sizing:border-box;display:flex;flex-direction:column;border-radius:9px;border:1px solid rgba(128,128,128,.34);background:light-dark(#fff,#1f2023);color:light-dark(#1b1b1b,#ececec);box-shadow:0 8px 22px rgba(0,0,0,.22);overflow:hidden}\n.dsh-gd-repo-search{flex:0 0 auto;padding:3px 6px 2px}\n.dsh-gd-repo-search-input{min-height:32px;height:32px;padding:5px 9px}\n.dsh-gd-repo-menu{flex:1 1 auto;min-height:0;box-sizing:border-box;padding:2px 0;overflow-y:auto;overscroll-behavior:contain}\n.dsh-gd-repo-empty{padding:10px 9px;text-align:center;font-size:12px;opacity:.65}\n.dsh-gd-repo-option{display:flex;align-items:center;justify-content:space-between;gap:8px;box-sizing:border-box;width:100%;min-height:32px;padding:6px 9px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;font-size:12px;line-height:1.35;text-align:left;cursor:pointer}\n.dsh-gd-repo-option:hover,.dsh-gd-repo-option:focus-visible{background:rgba(128,128,128,.16);outline:none}\n.dsh-gd-repo-option[aria-selected=\"true\"]{background:rgba(47,129,247,.14);font-weight:600}\n.dsh-gd-repo-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.dsh-gd-repo-check{flex:0 0 auto;color:light-dark(#0969da,#58a6ff)}\n.dsh-gd-card{border:1px solid rgba(128,128,128,.22);border-radius:10px;padding:10px;background:light-dark(rgba(128,128,128,.045),rgba(255,255,255,.035))}\n.dsh-gd-label{font-size:11px;font-weight:600;opacity:.72;margin:10px 0 4px;letter-spacing:.01em}\n.dsh-gd-muted{font-size:11px;opacity:.62;line-height:1.5}\n.dsh-gd-link{color:light-dark(#0969da,#58a6ff);text-decoration:none}\n.dsh-gd-link:hover{text-decoration:underline}\n.dsh-gd-spin{width:14px;height:14px;border:2px solid rgba(128,128,128,.28);border-top-color:#2f81f7;border-radius:50%;animation:dsh-gd-spin .8s linear infinite;flex:0 0 auto;box-sizing:border-box}\n.dsh-gd-panel{animation:dsh-gd-in .14s ease-out}\n.dsh-gd-note{border-radius:9px;padding:8px 10px;font-size:11px;line-height:1.55;border:1px solid transparent}\n.dsh-gd-note.ok{background:rgba(46,160,67,.12);border-color:rgba(46,160,67,.25)}\n.dsh-gd-note.error{background:rgba(207,34,46,.10);border-color:rgba(207,34,46,.25)}\n.dsh-gd-note.info{background:rgba(47,129,247,.09);border-color:rgba(47,129,247,.22)}\n.dsh-gd-details{margin-top:6px}\n.dsh-gd-details summary{cursor:pointer;opacity:.8;user-select:none}\n.dsh-gd-details ul{margin:5px 0 0;padding-left:16px}\n.dsh-gd-details li{margin:2px 0;word-break:break-all}\n.dsh-gd-badge{font-size:10px;font-weight:600;padding:2px 6px;border-radius:999px;white-space:nowrap}\n.dsh-gd-badge.ok{background:rgba(46,160,67,.14);color:light-dark(#1a7f37,#3fb950)}\n@keyframes dsh-gd-spin{to{transform:rotate(360deg)}}\n@keyframes dsh-gd-in{from{opacity:0;transform:translateY(6px) scale(.985)}to{opacity:1;transform:none}}\n@media (prefers-reduced-motion:reduce){.dsh-gd-panel{animation:none}}"
 
@@ -25,6 +25,11 @@ window.__ModuleLoader__.load({
     function messageOf(error) {
       if (!error) return '未知错误'
       return String(error.message || error)
+    }
+
+    function isAuthError(error) {
+      var data = error && error.data && typeof error.data === 'object' ? error.data : null
+      return Boolean(error && (error.status === 401 || error.code === 401 || (data && (data.kind === 'auth' || data.code === 401))))
     }
 
     // 只保留“实际发生了什么 + 可执行的下一步”，不在结果区堆叠长篇教程。
@@ -63,6 +68,10 @@ window.__ModuleLoader__.load({
       }
       if (!error) {
         if (data.partial === true) return partial('部分完成：已上传 ' + progress + '。' + (data.error || '远端只收到了一部分内容，尚未全部完成。'), '重试会核对远端已有内容并生成补齐提交，不重置登录、仓库或目录。', true)
+        if (data.unchanged === true) {
+          var same = Number.isFinite(Number(data.unchangedFiles)) ? Number(data.unchangedFiles) : Number(data.files || 0)
+          return { kind: 'ok', text: '没有改动：' + same + ' 个文件与远端一致，无需新建提交' + (skipped && skipped.length ? '，未包含 ' + skipped.length + ' 项（已主动排除）' : '') + (shortSha ? ' · ' + shortSha : ''), url: data.url, details: skipped }
+        }
         return { kind: 'ok', text: '推送成功：' + data.files + ' 个文件' + (skipped && skipped.length ? '，未包含 ' + skipped.length + ' 项（已主动排除，不算失败）' : '') + ' · ' + shortSha, url: data.url, details: skipped }
       }
       if (error.canceled || error.name === 'AbortError' || data.canceled === true) {
@@ -88,7 +97,7 @@ window.__ModuleLoader__.load({
         already.canceled = true
         return Promise.reject(already)
       }
-      var init = { method: opts.method || 'GET', headers: {} }
+      var init = { method: opts.method || 'GET', headers: { 'x-dsh-github-desk-request': '1' } }
       if (opts.body !== undefined) {
         init.headers['content-type'] = 'application/json'
         init.body = JSON.stringify(opts.body)
@@ -204,7 +213,6 @@ window.__ModuleLoader__.load({
       bindSession: function (next) {
         var sessionId = next && typeof next.sessionId === 'string' ? next.sessionId : ''
         var inputActions = next && next.inputActions ? next.inputActions : null
-        var draft = next && typeof next.draft === 'string' ? next.draft : ''
         var changed = false
         if (deskStore.sessionId !== sessionId) {
           deskStore.sessionId = sessionId
@@ -212,13 +220,11 @@ window.__ModuleLoader__.load({
           changed = true
         }
         if (deskStore.inputActions !== inputActions) { deskStore.inputActions = inputActions; changed = true }
-        if (deskStore.draft !== draft) { deskStore.draft = draft; changed = true }
         if (changed) deskStore.emit()
       },
       unbindSession: function (inputActions) {
         if (deskStore.inputActions !== inputActions) return
         deskStore.inputActions = null
-        deskStore.draft = ''
         deskStore.receipt = null
         deskStore.emit()
       },
@@ -373,6 +379,31 @@ window.__ModuleLoader__.load({
       '.dsh-gd-dir-row>.dsh-gd-input{flex:1;min-width:0}',
       '.dsh-gd-dir-pick{display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:0 0 auto;padding:0 10px;border-color:rgba(128,128,128,.3)}',
       '.dsh-gd-dir-pick svg{flex:0 0 auto}',
+      '.dsh-gd-welcome{border:1px solid light-dark(rgba(47,129,247,.16),rgba(88,166,255,.22));border-radius:13px;padding:13px 14px 12px;margin:2px 0 10px;background:linear-gradient(135deg,light-dark(rgba(47,129,247,.075),rgba(47,129,247,.13)),light-dark(rgba(255,255,255,.56),rgba(255,255,255,.025)))}',
+      '.dsh-gd-welcome-title{font-size:14px;font-weight:700;line-height:1.3;letter-spacing:.01em}',
+      '.dsh-gd-welcome-sub{font-size:11.5px;opacity:.68;line-height:1.55;margin-top:4px}',
+      '.dsh-gd-steps{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:11px}',
+      '.dsh-gd-step{display:inline-flex;align-items:center;gap:5px;padding:3px 8px 3px 4px;border-radius:999px;border:1px solid light-dark(rgba(47,129,247,.18),rgba(88,166,255,.24));background:light-dark(rgba(255,255,255,.72),rgba(255,255,255,.07));color:light-dark(#1f5fa8,#9ecbff);font-size:10.5px;font-weight:600;white-space:nowrap}',
+      '.dsh-gd-step-no{width:16px;height:16px;border-radius:50%;background:#2f81f7;color:#fff;font-size:9.5px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;line-height:1}',
+      '.dsh-gd-step-sep{font-size:10px;opacity:.32}',
+      '.dsh-gd-token-card{border:1px solid light-dark(rgba(0,0,0,.08),rgba(255,255,255,.1));border-radius:12px;padding:12px 12px 11px;background:light-dark(rgba(255,255,255,.62),rgba(255,255,255,.025))}',
+      '.dsh-gd-token-label{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}',
+      '.dsh-gd-token-label .dsh-gd-label{margin:0}',
+      '.dsh-gd-token-hint{display:inline-flex;align-items:center;gap:3px;font-size:10px;opacity:.55;white-space:nowrap}',
+      '.dsh-gd-token-input{height:38px;padding:0 11px;font-size:12.5px;border-radius:9px}',
+      '.dsh-gd-token-actions{display:flex;align-items:stretch;gap:8px;margin-top:10px;flex-wrap:wrap}',
+      '.dsh-gd-btn.dsh-gd-token-save,.dsh-gd-btn.dsh-gd-token-create{box-sizing:border-box;height:38px;min-height:38px;padding:0 12px;border-radius:9px;display:inline-flex;align-items:center;justify-content:center;line-height:1}',
+      '.dsh-gd-btn.dsh-gd-token-save{flex:1 1 150px;font-weight:650;font-size:12.5px}',
+      '.dsh-gd-btn.dsh-gd-token-create{gap:4px;text-decoration:none;color:inherit;font-weight:600;flex:0 0 auto}',
+      '.dsh-gd-token-more{margin-top:10px}',
+      '.dsh-gd-token-more summary{cursor:pointer;user-select:none;font-size:10.5px;opacity:.56}',
+      '.dsh-gd-token-more[open] summary{opacity:.82}',
+      '.dsh-gd-token-more-body{margin-top:7px;padding:9px 10px;border-radius:9px;background:light-dark(rgba(128,128,128,.055),rgba(255,255,255,.035));font-size:10.5px;line-height:1.6;opacity:.76}',
+      '.dsh-gd-help{margin-top:8px;font-size:10.5px}',
+      '.dsh-gd-help summary{cursor:pointer;user-select:none;opacity:.52}',
+      '.dsh-gd-help[open] summary{opacity:.8}',
+      '.dsh-gd-btn.dsh-gd-close{padding:0;border-radius:9px;color:inherit;opacity:.72;background:light-dark(rgba(0,0,0,.025),rgba(255,255,255,.035))}',
+      '.dsh-gd-btn.dsh-gd-close:hover:not(:disabled){opacity:1;background:light-dark(rgba(0,0,0,.065),rgba(255,255,255,.095))}',
     ].join('\n')
 
     function assistIcon(id) {
@@ -763,7 +794,7 @@ window.__ModuleLoader__.load({
         setRepoQuery('')
         setBusy('repos')
         setNote(null)
-        return api('/github-desk/repos', { timeoutMs: 25000 }).then(function (data) {
+        return api('/github-desk/repos', { timeoutMs: 45000 }).then(function (data) {
           if (seq !== reposSeq.current) return
           var list = Array.isArray(data.repos) ? data.repos : []
           setRepos(list)
@@ -776,10 +807,12 @@ window.__ModuleLoader__.load({
             setRepoHint('')
           }
           setBusy('')
+          if (data.truncated === true) setNote({ kind: 'info', text: '仓库数量较多：仅加载最近更新的前 1000 个，可在搜索框输入名称快速定位。' })
         }).catch(function (error) {
           if (seq !== reposSeq.current) return
           setBusy('')
           setNote({ kind: 'error', text: '读取仓库失败：' + messageOf(error) })
+          if (isAuthError(error)) refreshStatus()
         })
       }
 
@@ -896,7 +929,7 @@ window.__ModuleLoader__.load({
         if (value === '' || busy !== '') return
         setBusy('token')
         setNote(null)
-        api('/github-desk/token', { method: 'POST', body: { token: value }, timeoutMs: 20000 }).then(function (data) {
+        api('/github-desk/token', { method: 'POST', body: { token: value }, timeoutMs: 30000 }).then(function (data) {
           setToken('')
           setShowToken(false)
           setBusy('')
@@ -949,7 +982,7 @@ window.__ModuleLoader__.load({
         if (fullName === '') { setBranch(''); return }
         var parts = fullName.split('/')
         if (parts.length < 2) return
-        api('/github-desk/branches?owner=' + encodeURIComponent(parts[0]) + '&repo=' + encodeURIComponent(parts[1]), { timeoutMs: 20000 }).then(function (data) {
+        api('/github-desk/branches?owner=' + encodeURIComponent(parts[0]) + '&repo=' + encodeURIComponent(parts[1]), { timeoutMs: 30000 }).then(function (data) {
           if (seq !== branchSeq.current) return
           var list = Array.isArray(data.branches) ? data.branches : []
           setBranches(list)
@@ -961,6 +994,7 @@ window.__ModuleLoader__.load({
         }).catch(function (error) {
           if (seq !== branchSeq.current) return
           setNote({ kind: 'error', text: '读取分支失败：' + messageOf(error) })
+          if (isAuthError(error)) refreshStatus()
         })
       }
 
@@ -1120,7 +1154,10 @@ window.__ModuleLoader__.load({
           finish(pushOutcomeNote(null, data, retryPush))
         }, function (error) {
           if (pushOperationRef.current !== operationId) return
-          if (error && error.data) { finish(pushOutcomeNote(error, null, retryPush)); return }
+          if (error && error.data) {
+            if (isAuthError(error)) refreshStatus()
+            finish(pushOutcomeNote(error, null, retryPush)); return
+          }
           settleByStatus()
         })
       }
@@ -1365,37 +1402,65 @@ window.__ModuleLoader__.load({
 
       function tokenForm(withCancel) {
         var out = []
-        out.push(h(Label, { key: 'tl', text: withCancel ? '更换 GitHub 访问令牌' : 'GitHub 访问令牌' }))
-        if (!withCancel) {
-          out.push(h('div', { key: 'tip', className: 'dsh-gd-muted', style: { marginBottom: 6 } }, '令牌只保存在本机 ~/.dsh/github-desk.json，只在调用 GitHub API 时于内存中使用。classic token 勾选 repo；fine-grained token 需要 Contents: Read and write。'))
-          if (status.storageNote) out.push(h('div', { key: 'storage-note', className: 'dsh-gd-muted', role: 'status', style: { marginBottom: 6 } }, status.storageNote))
+        if (withCancel) {
+          out.push(h(Label, { key: 'tl', text: '更换 GitHub 访问令牌' }))
+        } else {
+          out.push(h('div', { key: 'tl', className: 'dsh-gd-token-label' },
+            h(Label, { text: 'GitHub 访问令牌' }),
+            h('span', { className: 'dsh-gd-token-hint' },
+              h('svg', { width: 10, height: 10, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
+                h('rect', { x: 5, y: 10, width: 14, height: 10, rx: 2 }),
+                h('path', { d: 'M8 10V7a4 4 0 0 1 8 0v3' })),
+              '仅保存在本机')))
         }
         out.push(h('input', {
-          key: 'ti', className: 'dsh-gd-input', type: 'password', autoComplete: 'off', value: token,
-          placeholder: 'ghp_... 或 github_pat_...', disabled: busy === 'token' || busy === 'push',
+          key: 'ti', id: withCancel ? 'dsh-gd-token-replace' : 'dsh-gd-token-input',
+          'aria-label': withCancel ? '更换 GitHub 访问令牌' : 'GitHub 访问令牌',
+          className: 'dsh-gd-input' + (withCancel ? '' : ' dsh-gd-token-input'),
+          type: 'password', autoComplete: 'off', value: token,
+          placeholder: '粘贴 ghp_... 或 github_pat_...', disabled: busy === 'token' || busy === 'push',
           onChange: function (event) { setToken(event.target.value) },
           onKeyDown: function (event) { if (event.key === 'Enter') saveToken() },
         }))
-        out.push(h('div', { key: 'tb', style: { marginTop: 9, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
-          h('button', { type: 'button', className: 'dsh-gd-btn primary', onClick: saveToken, disabled: busy === 'token' || busy === 'push' || token.trim() === '' }, busy === 'token' ? '验证中…' : '保存并验证'),
+        out.push(h('div', { key: 'tb', className: 'dsh-gd-token-actions' },
+          h('button', {
+            type: 'button', className: 'dsh-gd-btn primary' + (withCancel ? '' : ' dsh-gd-token-save'),
+            onClick: saveToken, disabled: busy === 'token' || busy === 'push' || token.trim() === '',
+          }, busy === 'token' ? '验证中…' : '保存并验证'),
           withCancel
             ? h('button', { type: 'button', className: 'dsh-gd-btn ghost', onClick: function () { setShowToken(false); setToken('') }, disabled: busy === 'token' }, '取消')
-            : h('a', { href: 'https://github.com/settings/tokens', target: '_blank', rel: 'noreferrer', className: 'dsh-gd-link', style: { fontSize: 11 } }, '生成 token ↗'),
+            : h('a', { href: 'https://github.com/settings/tokens', target: '_blank', rel: 'noreferrer', className: 'dsh-gd-btn ghost dsh-gd-token-create' },
+              h('svg', { width: 11, height: 11, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
+                h('path', { d: 'M14 4h6v6M20 4l-9 9M10 5H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5' })),
+              '生成 token'),
         ))
-        if (!withCancel && status.error) {
-          out.push(h('div', { key: 'serr', className: 'dsh-gd-muted', style: { marginTop: 8 } }, '本地服务提示：' + status.error))
+        if (!withCancel) {
+          if (status.error) {
+            out.push(h('div', { key: 'serr', className: 'dsh-gd-muted', style: { marginTop: 8 } }, '本地服务提示：' + status.error))
+          }
+          out.push(h('details', { key: 'token-more', className: 'dsh-gd-token-more' },
+            h('summary', null, '安全与权限说明'),
+            h('div', { className: 'dsh-gd-token-more-body' },
+              h('div', null, '令牌只保存在本机 ~/.dsh/github-desk.json，只在调用 GitHub API 时于内存中使用。classic token 勾选 repo；fine-grained token 需要 Contents: Read and write。'),
+              status.storageNote ? h('div', { key: 'storage-note', role: 'status', style: { marginTop: 5 } }, status.storageNote) : null,
+              h('div', { style: { marginTop: 5 } }, '推荐创建 Fine-grained token，只授予目标仓库 Contents: Read and write 权限；令牌不会发送到对话或第三方。'))))
         }
         return out
       }
 
       function connectionHelp() {
         // 原生 details 默认收起：只想点「推送到 GitHub」的人不需要读系统 Git/GCM/SSH 的解释。
-        return h('details', { key: 'conn-help', style: { marginTop: 6, fontSize: 11 } },
-          h('summary', { className: 'dsh-gd-muted', style: { cursor: 'pointer' } }, '为什么这里不用再登录一次？'),
+        return h('details', { key: 'conn-help', className: 'dsh-gd-help' },
+          h('summary', null, '为什么这里不用再登录一次？'),
           h('div', { className: 'dsh-gd-muted', style: { marginTop: 5, lineHeight: 1.65 } },
             h('div', null, '• 工作台用你在这里连接的凭据直接调用 GitHub API，推送走工作台，不需要系统 Git。'),
             h('div', null, '• 系统 Git 只有你自己在命令行用 git 时才需要自己的登录（GCM 或 SSH）；工作台不会调用它。'),
             h('div', null, '• 工作台 token 只用于 GitHub API，不会写入或改动系统 Git 凭据。')))
+      }
+
+      function connectStep(n, text) {
+        return h('span', { className: 'dsh-gd-step', role: 'listitem' },
+          h('span', { className: 'dsh-gd-step-no', 'aria-hidden': 'true' }, String(n)), text)
       }
 
       var rows = []
@@ -1404,9 +1469,17 @@ window.__ModuleLoader__.load({
           h('span', { className: 'dsh-gd-spin' }), h('span', { className: 'dsh-gd-muted' }, '正在检查 GitHub 工作台连接…')))
         rows.push(connectionHelp())
       } else if (!status.hasToken && status.tokenStatus !== 'unreadable') {
-        rows.push(h('div', { key: 'connect-lead', className: 'dsh-gd-muted', style: { padding: '6px 2px 10px', lineHeight: 1.6 } },
-          h('b', null, '连接 GitHub 工作台'), '。连接一次 GitHub 工作台，之后选仓库和推送都用它。系统 Git 的登录是另一回事，本插件不会替你登录。'))
-        rows = rows.concat(tokenForm(false))
+        rows.push(h('div', { key: 'connect-lead', className: 'dsh-gd-welcome' },
+          h('div', { className: 'dsh-gd-welcome-title' }, '连接 GitHub，开始推送'),
+          h('div', { className: 'dsh-gd-welcome-sub' },
+            '连接一次 GitHub 工作台，之后选仓库和推送都用它。'),
+          h('div', { className: 'dsh-gd-steps', role: 'list', 'aria-label': '连接步骤' },
+            connectStep(1, '创建 Token'),
+            h('span', { className: 'dsh-gd-step-sep', 'aria-hidden': 'true' }, '›'),
+            connectStep(2, '粘贴验证'),
+            h('span', { className: 'dsh-gd-step-sep', 'aria-hidden': 'true' }, '›'),
+            connectStep(3, '选仓库推送'))))
+        rows.push(h('div', { key: 'connect-form', className: 'dsh-gd-token-card' }, tokenForm(false)))
         rows.push(connectionHelp())
       } else {
         var locked = busy === 'push'
@@ -1661,15 +1734,7 @@ window.__ModuleLoader__.load({
       var avatar = useDeskAvatar()
       var sessionId = props && typeof props.sessionId === 'string' ? props.sessionId : ''
       var inputActions = props && props.inputActions ? props.inputActions : null
-      var draft = ''
-      var draftReader = props && typeof props.useInput === 'function' ? props.useInput : null
-      if (draftReader !== null) {
-        try {
-          var value = draftReader(function (state) { return state && typeof state.draft === 'string' ? state.draft : '' })
-          if (typeof value === 'string') draft = value
-        } catch (error) { draft = '' }
-      }
-      React.useEffect(function () { deskStore.bindSession({ sessionId: sessionId, inputActions: inputActions, draft: draft }) }, [sessionId, inputActions, draft])
+      React.useEffect(function () { deskStore.bindSession({ sessionId: sessionId, inputActions: inputActions }) }, [sessionId, inputActions])
       React.useEffect(function () { return function () { deskStore.unbindSession(inputActions) } }, [inputActions])
       var [broken, setBroken] = React.useState(false)
       React.useEffect(function () { setBroken(false) }, [avatar])
@@ -1687,7 +1752,7 @@ window.__ModuleLoader__.load({
         },
       }, h('img', {
         src: src, alt: '', draggable: false, onError: function () { if (avatar) setBroken(true) },
-        style: { width: 21, height: 21, borderRadius: '50%', display: 'block', objectFit: 'cover' },
+        style: { width: 18, height: 18, borderRadius: '50%', display: 'block', objectFit: 'cover' },
       }))
     }
 
@@ -1807,10 +1872,12 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'dsh-gd-muted', style: { marginTop: 2 } }, '把本地项目推送到 GitHub 仓库'),
               )),
             h('button', {
-              ref: closeRef, type: 'button', className: 'dsh-gd-btn ghost', 'aria-label': '关闭 GitHub 工作台', title: '关闭（Esc）',
+              ref: closeRef, type: 'button', className: 'dsh-gd-btn ghost dsh-gd-close', 'aria-label': '关闭 GitHub 工作台', title: '关闭（Esc）',
               onClick: function () { deskStore.setOpen(false) },
-              style: { width: 28, height: 28, padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 16, lineHeight: 1 },
-            }, '×'),
+              style: { width: 28, height: 28, padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', lineHeight: 1 },
+            },
+              h('svg', { width: 11, height: 11, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2.2, strokeLinecap: 'round', 'aria-hidden': 'true' },
+                h('path', { d: 'M6 6l12 12M18 6L6 18' }))),
           ),
           h(GitHubDesk, { embedded: true, visible: open }),
         ),

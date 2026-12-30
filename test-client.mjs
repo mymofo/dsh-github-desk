@@ -270,15 +270,21 @@ test("登录后自动加载仓库、头像联动、关闭与清除 token", async
     await rt.waitFor(() => rt.find((n) => n.props.role === "dialog", "dialog") && rt.hasText("GitHub 工作台"), "panel opens");
     await rt.waitFor(() => rt.hasText("保存并验证"), "token form appears");
     assert.equal(rt.find((n) => n.tag === "button" && n.props["aria-label"] === "打开 GitHub 工作台").props["aria-expanded"], "true");
+    const closeButton = rt.find((n) => n.tag === "button" && n.props["aria-label"] === "关闭 GitHub 工作台");
+    assert.ok(closeButton.children.some((child) => child && child.tag === "svg"), "close button uses a centered SVG cross instead of a font glyph");
+    assert.equal(closeButton.props.style.display, "inline-flex");
     assert.ok(rt.hasText("把本地项目推送到 GitHub 仓库"));
     assert.ok(rt.hasText("令牌只保存在本机 ~/.dsh/github-desk.json，只在调用 GitHub API 时于内存中使用。"));
     assert.ok(!rt.hasText("由当前 Windows 用户加密保护"));
     assert.ok(rt.hasText("fine-grained token 需要 Contents: Read and write"));
+    assert.ok(rt.hasText("连接 GitHub，开始推送") && rt.hasText("创建 Token") && rt.hasText("粘贴验证") && rt.hasText("选仓库推送"), "novice onboarding steps are visible");
+    assert.ok(rt.hasText("安全与权限说明"), "security details are available without crowding the main flow");
     const style = rt.find((n) => n.tag === "style");
     const css = String(style.props.children);
     assert.ok(css.includes(".dsh-gd-panel"));
     assert.ok(css.includes("focus-visible"));
     assert.ok(css.includes("prefers-reduced-motion"));
+    assert.ok(css.includes(".dsh-gd-btn.dsh-gd-token-save,.dsh-gd-btn.dsh-gd-token-create{box-sizing:border-box;height:38px"), "token action buttons share the same border-box height");
     const dialog = rt.find((n) => n.props.role === "dialog");
     assert.equal(dialog.props["aria-modal"], "false");
     assert.equal(dialog.props.style.width, "min(440px, calc(100vw - 16px))");
@@ -294,6 +300,7 @@ test("登录后自动加载仓库、头像联动、关闭与清除 token", async
     assert.deepEqual(rt.calls.map((c) => c.method + " " + c.path), ["GET /github-desk/status", "POST /github-desk/token", "GET /github-desk/status", "GET /github-desk/repos"]);
     assert.equal(rt.calls[1].body.token, "ghp_test_token");
     assert.equal(rt.calls[1].headers["content-type"], "application/json");
+    assert.equal(rt.calls[1].headers["x-dsh-github-desk-request"], "1");
     const trigger = rt.find((n) => n.props.role === "combobox");
     assert.equal(trigger.tag, "button");
     assert.equal(trigger.props["aria-label"], "选择仓库");
@@ -1548,9 +1555,10 @@ test("连接说明只显示一个状态，系统 Git 解释默认折叠且四种
     try {
       rt.click(rt.find((n) => n.tag === "button" && n.props["aria-label"] === "打开 GitHub 工作台"));
       await rt.waitFor(() => rt.hasText(state.marker), state.name + " rendered");
-      const helps = rt.findAll((n) => n.tag === "details");
-      assert.equal(helps.length, 1, state.name + " has exactly one folded explanation");
-      assert.ok(!helps[0].props.open, state.name + " explanation is collapsed by default");
+      const details = rt.findAll((n) => n.tag === "details");
+      assert.ok(details.every((node) => !node.props.open), state.name + " explanations are collapsed by default");
+      const helps = details.filter((node) => rt.textOf(node).includes("为什么这里不用再登录一次？"));
+      assert.equal(helps.length, 1, state.name + " has exactly one connection explanation");
       const help = rt.textOf(helps[0]);
       assert.ok(help.includes("为什么这里不用再登录一次？") && help.includes("GCM") && help.includes("SSH"));
       assert.ok(!rt.hasText("系统 Git 未登录"), state.name + " never shows a false system Git alert");
